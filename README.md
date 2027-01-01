@@ -1,246 +1,151 @@
-# Web Vitals Chrome Extension
+# Web Vitals by Vantag
 
-A comprehensive Chrome extension to measure **Core Web Vitals**, analyze **SEO**, audit **Accessibility**, inspect **Server & DNS** information, and detect the **Technology Stack** of any website — all in one popup.
+A Chrome extension that analyses the page you are visiting: **Core Web Vitals**, **SEO and indexability**, **server**, **DNS**, **technology stack** and **accessibility**, in one popup or in the side panel.
 
-![Web Vitals Extension](media/cwv-extension-drilldown.png)
+![The Web Vitals tab of the extension](media/store/screenshot-1-core-web-vitals.png)
 
----
+It works on its own, with no account. Optionally it connects to a free account on [webvitals.vantag.dev](https://webvitals.vantag.dev) to follow a site over time.
 
-## Overview
+## What it shows
 
-This extension provides a complete toolkit for web developers, SEO professionals, and system administrators to analyze any website instantly. It combines real-time **Core Web Vitals** monitoring with deep-dive diagnostics across six specialized tabs.
+| Tab | Contents |
+|---|---|
+| **Web Vitals** | LCP, CLS, INP, FCP and TTFB measured in your browser, placed on the real-user distribution from the Chrome UX Report when the site has field data |
+| **Server** | IP address, location, provider and ASN; delivery (HTTP status, compression, HTTP/3, caching, CDN cache); security headers |
+| **DNS** | A, AAAA, CNAME, MX, NS, SOA and TXT records, and subdomains found in public certificate logs |
+| **SEO** | An on-page score with what to fix first, a search preview, and seven views: overview, indexing, headings, links, images, schema and social |
+| **Tech stack** | Frameworks, analytics and tools, fonts, hosting and CDN, server software |
+| **Accessibility** | A score from automated checks of images, links, buttons, inputs, headings and landmarks, with fix suggestions |
 
-All analyses run directly in your browser. No data is sent to third-party servers except for the public APIs used to fetch field data and server information.
+Details worth knowing:
 
----
+- **SEO indexing** covers indexability (robots meta, `X-Robots-Tag`, canonical), access for search and AI crawlers in `robots.txt`, `llms.txt`, hreflang, the redirect chain, and the difference between the page source and the rendered page. Every figure is read from the page itself: there are no estimated or third-party metrics such as domain authority.
+- **Accessibility** checks are automated DOM checks. They do not test colour contrast or keyboard behaviour and are not a WCAG verdict.
+- **Field data** is only available for sites with enough Chrome traffic. Otherwise the tab says "Local metrics only".
 
-## Features
+Also in the popup header:
 
-### Six-Tab Diagnostic Interface
+- **Export**: downloads a Markdown report of all six tabs. Tabs you have not opened are loaded first.
+- **Side panel**: keeps the analysis open beside the page.
+- **Light and dark theme**, remembered between sessions.
 
-| Tab | What it does |
-|-----|-------------|
-| **Web Vitals** | Real-time Core Web Vitals (LCP, CLS, INP, FCP, TTFB) with CrUX field data comparison and actionable fix suggestions |
-| **Server Info** | IP geolocation, ISP, ASN, timezone, and hosting details |
-| **DNS Info** | A, AAAA, MX, NS, TXT, SOA, CNAME records and subdomain discovery |
-| **SEO** | On-page SEO audit with score, Domain Authority/Rating estimation, structured data, Open Graph, and fix suggestions |
-| **Tech Stack** | Automatic detection of CMS, frameworks, analytics, fonts, and server technologies |
-| **A11y** | Accessibility audit with WCAG level estimation, issue detection, and actionable fix suggestions |
+The toolbar badge shows at a glance whether the page passes the Core Web Vitals. The options page adds an on-page overlay, console logging, User Timing marks and the choice of comparing against phone field data.
 
-### Export Reports
+## Connecting an account
 
-Click the **download button** in the popup header to export a complete **Markdown report** with all tabs' data — even tabs you haven't opened yet are auto-loaded before export so nothing is missing.
+Under the tabs, a line offers to connect the extension to an account on the panel, [webvitals.vantag.dev](https://webvitals.vantag.dev). **Accounts are by invitation for now.**
 
-### Dark & Light Mode
+Once connected:
 
-Toggle between dark and light themes. Your preference is saved across sessions.
+- the popup says whether the site you are visiting is one you follow, with its last score and a link to its report;
+- you can follow the current site with one button; the panel then scans all its pages every week and keeps the history;
+- if you turn it on, the extension sends the Core Web Vitals it measures on the sites you follow, so the panel keeps them over time.
 
-### Side Panel Support
+To connect, press **Connect account**, copy the eight-character code the extension shows, and type it in the panel while signed in. Each code is made for one attempt, expires in 10 minutes and works once. You can disconnect from the extension's options or from **Account** in the panel.
 
-Click the side-panel icon to open the extension in Chrome's side panel (Chrome 114+).
+The connection can read your list of sites, follow a site and send measurements. It cannot change your e-mail or password, remove sites or read your reports.
 
----
+The panel is documented at [webvitals.vantag.dev/docs](https://webvitals.vantag.dev/docs).
 
-## Usage
+## Privacy
 
-1. Install the extension from the Chrome Web Store or load it unpacked in `chrome://extensions`.
-2. Visit any website.
-3. Click the **Web Vitals** icon in your toolbar.
-4. Browse the six tabs to analyze the page.
-5. Click the **download icon** to export a Markdown report.
+**Without an account, nothing is sent to Vantag.** The analysis runs in your browser. To fill some tabs the extension asks these public services, and only when you open the tab that needs them:
 
-### Tab Details
+| Service | Used for | What it receives |
+|---|---|---|
+| [Chrome UX Report API](https://developer.chrome.com/docs/crux) (Google) | Field data in Web Vitals | The page address without query string or fragment, or only its origin |
+| [Google Public DNS](https://dns.google) | DNS records | The site's domain and the subdomains found |
+| [crt.sh](https://crt.sh) | Subdomains | The site's root domain |
+| [ipwho.is](https://ipwho.is), [ipinfo.io](https://ipinfo.io), [ipapi.is](https://ipapi.is) | Server location | The IP address of the site's server. The second and third are only asked if the one before fails |
 
-#### Web Vitals
-- Displays **LCP**, **CLS**, **INP**, **FCP**, and **TTFB** with color-coded ratings (good / needs improvement / poor).
-- Compares your local metrics against real-user data from the **Chrome User Experience Report (CrUX)**.
-- **Fix Suggestions** appear automatically when a metric is poor or needs improvement, with specific actionable advice (e.g., "Preload your hero image" or "Reserve space for ads to reduce layout shift").
+As with any web request, each service sees your own IP address.
 
-#### Server Info
-- IP address and geographic location (country, region, city).
-- ISP, organization, and ASN.
-- Server timezone and hostname.
+**With an account connected**, the extension talks to the panel to read your list of followed sites and, when you press the button, to follow a site. Sending measurements is **off until you tick "Send Core Web Vitals of the sites I follow"** in the options. When it is on, it sends the page address without its query string or fragment and five numbers (LCP, INP, CLS, FCP, TTFB), and only for pages of sites you follow. Pages of any other site are never sent.
 
-#### DNS Info
-- Complete DNS record lookup via Google Public DNS.
-- A/AAAA, MX, NS, TXT, SOA, CNAME records.
-- Discovered subdomains (when available).
+The extension does not read form contents or passwords, does not keep a browsing history and carries no analytics. It never makes requests to addresses inside your own network.
 
-#### SEO
-- **SEO Score** (0-100) based on title, meta description, headings, images, structured data, Open Graph, security headers, and more.
-- **Domain Authority** and **Domain Rating** estimations based on domain characteristics and security configuration.
-- Content analysis: word count, heading structure, image alt text, internal/external links.
-- **Fix Suggestions** for every issue found (e.g., "Your meta description is 180 characters. The recommended limit is 160.").
+The full text is in Vantag's [privacy policy](https://vantag.dev/privacy-policy/#web-vitals) and [terms of use](https://vantag.dev/terms-of-use/#web-vitals).
 
-#### Tech Stack
-- Detects CMS/SSGs (WordPress, Next.js, Hugo, etc.).
-- Server software (Nginx, Apache, etc.).
-- JavaScript frameworks and libraries.
-- Analytics and marketing tools.
-- Font providers.
+## Install
 
-#### Accessibility (A11y)
-- **A11y Score** (0-100) with estimated WCAG compliance level (A, AA, AAA).
-- Detects missing alt text, empty links/buttons, unlabeled form inputs, skipped heading levels, missing landmarks, and positive tabindex values.
-- **Fix Suggestions** explain exactly how to fix each issue (e.g., "3 images are missing alt text. Add `alt=\"\"` for decorative images and descriptive alt for informative ones.").
+From the Chrome Web Store, or unpacked:
 
----
+1. Clone this repository.
+2. Open `chrome://extensions` and turn on **Developer mode**.
+3. Press **Load unpacked** and choose the project folder.
 
-## Architecture
-
-```
-src/
-  browser_action/
-    popup.html          — Six-tab popup UI
-    popup.js            — Tab controller, rendering, export logic
-    core.css            — All styles (dark/light mode, cards, scores)
-    vitals.js           — Content script: collects Web Vitals via web-vitals.js
-    metric.js           — Metric class (LCP, CLS, INP, FCP, TTFB)
-    crux.js             — Chrome UX Report API integration
-    server-info.js      — IP geolocation via ipwhois.app
-    dns-info.js         — DNS lookup via Google Public DNS
-    seo-info.js         — On-page SEO analysis + scoring + fix suggestions
-    tech-info.js        — Technology detection from headers + DOM
-    a11y-info.js        — Accessibility audit + fix suggestions
-    chrome.js           — Chrome storage helpers
-    web-vitals.js       — Bundled web-vitals library
-    web-vitals.content.js — The same library as a plain script, for pages (generated by npm run build)
-    on-each-interaction.js — INP interaction tracking
-    lodash-debounce-custom.js — CLS debouncing
-    viewer.css          — Overlay styles
-    options/            — Extension options page
-  options/              — Options UI
-service_worker.js       — Badge updates, tab management, header capture
-```
-
----
+Chrome 123 or later is required.
 
 ## Development
-
-### Prerequisites
-
-- Node.js 18+
-- Chrome 114+ (for side panel support)
-
-### Setup
 
 ```bash
 git clone https://github.com/vantagdev/web-vitals-extension.git
 cd web-vitals-extension
 npm install
-npm run build   # Copies web-vitals.js into src/browser_action/
-```
-
-### Load in Chrome
-
-1. Open `chrome://extensions`
-2. Enable **Developer mode**
-3. Click **Load unpacked**
-4. Select the project root directory
-
-### Build
-
-```bash
 npm run build
-```
-
-This copies `node_modules/web-vitals/dist/web-vitals.attribution.js` into `src/browser_action/web-vitals.js`.
-
-### Lint
-
-```bash
 npm run lint
 ```
 
----
+`npm run build` copies the `web-vitals` library into `src/browser_action/web-vitals.js` and generates `web-vitals.content.js`, the same library as a plain script for pages. Both files are committed, so the extension loads without building.
 
-## APIs Used
+To test against a panel running on your computer, set **Panel address** in the options to `http://localhost:8787`. Only the official panel or a local one is accepted.
 
-| API | Purpose | Authentication |
-|-----|---------|----------------|
-| [Chrome UX Report (CrUX)](https://developer.chrome.com/docs/crux) | Field performance data | Public API key (bundled) |
-| [ipwhois.app](https://ipwhois.app) | IP geolocation | None |
-| [Google Public DNS](https://dns.google) | DNS record lookup | None |
-| [Mozilla HTTP Observatory](https://http-observatory.security.mozilla.org) | Security headers scan | None |
-| [RDAP.org](https://rdap.org) | Domain registration data | None |
+### Layout
 
-No private API keys are required. The CrUX API key bundled in the extension is a public Google API key that works only from the extension context, matching the behavior of the original Google Web Vitals extension.
+```
+manifest.json
+service_worker.js            badge, header capture, measurements sent to a connected account
+src/
+  browser_action/
+    popup.html, popup.js     the six tabs, rendering and export
+    core.css                 popup styles
+    vitals.js                content script that collects the Web Vitals
+    metric.js, crux.js       metric model and Chrome UX Report client
+    server-info.js           server, delivery and security headers
+    dns-info.js              DNS records and subdomains
+    seo-info.js              on-page SEO and indexability
+    tech-info.js             technology detection
+    a11y-info.js             accessibility checks
+    account-strip.js         the account line under the tabs
+    viewer.css               on-page overlay
+  inject/                    script injected into pages
+  options/                   options page, including the account connection
+  shared/
+    account.js               pairing and calls to the panel
+    net.js                   refuses addresses inside the user's network
+    theme.js, tokens.css     theme and design tokens
+media/store/                 Chrome Web Store screenshots and promotional images
+```
 
----
+### The Chrome UX Report key
 
-## Privacy
+`src/browser_action/crux.js` carries a Google API key. An extension runs entirely in the browser, so the key cannot be hidden; it is restricted to the Chrome UX Report API, which is free. If you fork the project, create your own key in Google Cloud Console and restrict it the same way.
 
-- All analyses run locally in your browser.
-- Metrics are fetched from public APIs only.
-- No personal data, browsing history, or metrics are sent to any server owned by the extension authors.
-- The extension does not track you or collect analytics.
+## Version history
 
----
+### 3.1.0
+- Sending Core Web Vitals to a connected account is off until the user turns it on.
+- New Chrome UX Report key: field data works again.
+- Store screenshots and promotional images.
 
-## Version History
+### 3.0.0
+- Redesigned popup and side panel, with light and dark themes.
+- SEO tab rebuilt around indexability: crawler access, `llms.txt`, hreflang, redirect chain, source against rendered page. Estimated authority metrics removed.
+- Optional account on webvitals.vantag.dev: follow a site, see its score in the popup, send measurements.
+- Network hardening: no requests to private addresses, stricter content scripts.
 
-### v2.5.0
-- **Fix Suggestions**: Added actionable recommendations to Web Vitals, SEO, and A11y tabs.
-- **Export Reports**: One-click Markdown export with auto-loading of all tabs.
-- **Dark/Light Mode**: Persistent theme toggle across all pages.
-- **Side Panel**: Full support for Chrome side panel (Chrome 114+).
-- **Domain-based history removed**: Replaced with per-session, on-demand analysis for better privacy and performance.
-- **UI Polish**: Shadcn-inspired card layouts, responsive design, improved color hierarchy.
+### 2.5.0
+- Fix suggestions in Web Vitals, SEO and accessibility.
+- Markdown export, side panel, persistent theme.
 
-### v2.0.0
-- Added 5 new diagnostic tabs: Server Info, DNS Info, SEO, Tech Stack, A11y.
-- Modern UI redesign with dark/light mode.
-- Removed end-of-life notice from original Google extension.
+### 2.0.0
+- Server, DNS, SEO, tech stack and accessibility tabs.
 
-### v1.x
-- Original Google Web Vitals extension.
-- Core Web Vitals monitoring with badge and overlay.
+### 1.x
+- The original Google Web Vitals extension: Core Web Vitals with badge and overlay.
 
----
+## Credits and licence
 
-## FAQ
+This project is a fork of Google's [Web Vitals extension](https://github.com/GoogleChrome/web-vitals-extension) and uses the [`web-vitals`](https://github.com/GoogleChrome/web-vitals) library. It is not affiliated with or endorsed by Google.
 
-**Who is this extension for?**
-
-Web developers, SEO professionals, system administrators, and anyone who wants to understand the performance, accessibility, and infrastructure of a website at a glance.
-
-**Are the metrics from my machine or from real users?**
-
-The **local metrics** are from your machine. The extension also fetches **field data** from the Chrome User Experience Report (CrUX), which reflects real-user experiences across the globe.
-
-**Do I need an API key?**
-
-No. All APIs used are public and do not require user configuration.
-
-**Can I use this in the side panel?**
-
-Yes. Click the side-panel icon in the popup header (requires Chrome 114+).
-
-**How do I interpret the metrics?**
-
-- **Good** (green): The page passes the recommended threshold.
-- **Needs Improvement** (orange): The page is close but not optimal.
-- **Poor** (red): The page fails the threshold and needs attention.
-
-For optimization guides, see:
-- [Optimize LCP](https://web.dev/articles/optimize-lcp)
-- [Optimize CLS](https://web.dev/articles/optimize-cls)
-- [Optimize INP](https://web.dev/articles/optimize-inp)
-
----
-
-## Contributing
-
-Bug reports and suggestions are welcome at [GitHub Issues](https://github.com/vantagdev/web-vitals-extension/issues).
-
-For metric measurement discussions, use [GitHub Discussions](https://github.com/vantagdev/web-vitals-extension/discussions).
-
----
-
-## License
-
-[Apache 2.0](/LICENSE)
-
----
-
-Maintained by [vantag.dev](https://vantag.dev/) | [Report Issues](https://github.com/vantagdev/web-vitals-extension/issues)
+[Apache 2.0](LICENSE). Maintained by [vantag.dev](https://vantag.dev/). Bugs and suggestions: [GitHub Issues](https://github.com/vantagdev/web-vitals-extension/issues).
