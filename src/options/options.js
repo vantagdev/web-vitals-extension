@@ -125,7 +125,7 @@ async function showAccount(account) {
     ? 'You follow no sites yet.'
     : `You follow ${count} ${count === 1 ? 'site' : 'sites'}: ${account.sites.map(site => site.name || new URL(site.url).hostname).join(', ')}.`;
   document.getElementById('account-panel').href = validPanel(account.panel || '') || await panelUrl();
-  sendVitalsNode.checked = account.sendVitals !== false;
+  sendVitalsNode.checked = account.sendVitals === true;
   showAccountState('on');
 }
 

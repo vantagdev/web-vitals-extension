@@ -94,7 +94,7 @@ export async function startPairing(name) {
 export async function claimPairing(pairing) {
   const data = await call(pairing.panel, '/api/ext/claim', { method: 'POST', body: { secret: pairing.secret } });
   if (data.pending) return null;
-  const account = { token: data.token, email: data.email, panel: pairing.panel, sites: [], sendVitals: true, syncedAt: 0 };
+  const account = { token: data.token, email: data.email, panel: pairing.panel, sites: [], sendVitals: false, syncedAt: 0 };
   await saveAccount(account);
   return refreshAccount().catch(() => account);
 }
