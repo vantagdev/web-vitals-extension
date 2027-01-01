@@ -1,641 +1,541 @@
 <!DOCTYPE html>
-<html class="web-vitals-chrome-extension web-vitals-chrome-extension-popup">
+<html lang="en" class="web-vitals-chrome-extension web-vitals-chrome-extension-popup">
 
 <head>
-  <link rel="stylesheet" type="text/css" href="core.css">
+  <meta charset="utf-8">
+  <!-- Tighter than the manifest, which must let the worker read any site: this page only talks to these services. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://chromeuxreport.googleapis.com https://dns.google https://crt.sh https://ipwho.is https://ipinfo.io https://api.ipapi.is https://webvitals.vantag.dev http://localhost:* http://127.0.0.1:*; form-action 'none'; base-uri 'none';">
+  <meta name="color-scheme" content="light dark">
+  <script src="../shared/theme-init.js"></script>
+  <title>Web Vitals</title>
+  <meta name="description" content="Core Web Vitals, SEO, accessibility, DNS, server and tech stack for the current page.">
+  <link rel="stylesheet" href="core.css">
 </head>
 
 <body>
-  <header>
-    <div class="brand">
-      <a href="https://vantag.dev/" target="_blank" rel="noopener noreferrer" class="brand-link" title="Vantag">
-        <img src="/icons/vtg-black.webp" alt="VANTAG.dev" width="150" class="brand-logo brand-logo-light">
-        <img src="/icons/vtg-white.webp" alt="VANTAG.dev" width="150" class="brand-logo brand-logo-dark">
-      </a>
-      |
-      <h1>Web Vitals</h1>
-    </div>
-    <div class="settings" role="group" aria-label="Actions">
-      <button id="theme-toggle" class="theme-toggle" title="Toggle dark mode" aria-label="Toggle dark/light theme">
-      <svg class="sun-icon" width="20" height="20" viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg">
-        <path d="M10 2.5V5M10 15V17.5M17.5 10H15M5 10H2.5M15.3033 4.69669L13.5355 6.46446M6.46446 13.5355L4.69669 15.3033M15.3033 15.3033L13.5355 13.5355M6.46446 6.46446L4.69669 4.69669M13 10C13 11.6569 11.6569 13 10 13C8.34315 13 7 11.6569 7 10C7 8.34315 8.34315 7 10 7C11.6569 7 13 8.34315 13 10Z" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-      </svg>
-      <svg class="moon-icon" width="20" height="20" viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg">
-        <path d="M17.5 11.6569C16.8681 11.8787 16.1924 12 15.4882 12C12.1038 12 9.36035 9.25654 9.36035 5.87216C9.36035 5.16793 9.48165 4.49227 9.70344 3.86035C6.7794 4.60811 4.60547 7.26218 4.60547 10.4429C4.60547 14.2614 7.69687 17.3528 11.5154 17.3528C14.6961 17.3528 17.3502 15.1789 18.098 12.2548C17.9227 12.2935 17.7429 12.3246 17.5 11.6569Z" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-      </svg>
-    </button>
-
-    <button id="sidePanel" class="sidePanel" title="Toggle side panel" aria-label="Open side panel">
-      <svg width="20" height="20" viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg">
-        <rect x="2.5" y="3" width="15" height="14" rx="2" stroke="currentColor" stroke-width="1.5"/>
-        <line x1="8" y1="3" x2="8" y2="17" stroke="currentColor" stroke-width="1.5"/>
-        <line x1="5" y1="7" x2="6.5" y2="7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
-        <line x1="5" y1="10" x2="6.5" y2="10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
-        <line x1="5" y1="13" x2="6.5" y2="13" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
-      </svg>
-    </button>
-
-    <button id="export-report" class="export-button" title="Export report as Markdown" aria-label="Export report as Markdown">
-      <svg width="20" height="20" viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg">
-        <path d="M10 12.5V3.5M10 12.5L6.5 9M10 12.5L13.5 9M3.5 14.5V15.5C3.5 16.0523 3.94772 16.5 4.5 16.5H15.5C16.0523 16.5 16.5 16.0523 16.5 15.5V14.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-      </svg>
-    </button>
-    </div>
-  </header>
-
-  <!-- Tab Navigation -->
-  <nav class="tab-navigation" role="tablist" aria-label="Analysis tabs">
-    <button class="tab-button active" data-tab="vitals" role="tab" aria-selected="true" aria-controls="vitals-tab" id="vitals-tab-btn">Web Vitals</button>
-    <button class="tab-button" data-tab="server" role="tab" aria-selected="false" aria-controls="server-tab" id="server-tab-btn">Server Info</button>
-    <button class="tab-button" data-tab="dns" role="tab" aria-selected="false" aria-controls="dns-tab" id="dns-tab-btn">DNS Info</button>
-    <button class="tab-button" data-tab="seo" role="tab" aria-selected="false" aria-controls="seo-tab" id="seo-tab-btn">SEO</button>
-    <button class="tab-button" data-tab="tech" role="tab" aria-selected="false" aria-controls="tech-tab" id="tech-tab-btn">Tech Stack</button>
-    <button class="tab-button" data-tab="a11y" role="tab" aria-selected="false" aria-controls="a11y-tab" id="a11y-tab-btn">A11y</button>
-  </nav>
-
-  <!-- Web Vitals Tab -->
-  <main class="tab-content active" id="vitals-tab" role="tabpanel" aria-labelledby="vitals-tab-btn">
-    <div class="tab-header">
-      <div id="metadata" class="metadata">
-        <div id="status">Waiting for local data&hellip;</div>
+  <div class="chrome">
+    <header class="topbar">
+      <div class="brand">
+        <a href="https://vantag.dev/" target="_blank" rel="noopener noreferrer" class="brand-link" aria-label="Vantag, opens in a new tab">
+          <svg class="brand-logo" viewBox="15 -633 3656 838" width="87" height="20" aria-hidden="true"><path fill="currentColor" d="M334 -85H287L469 -497H611L372 0H249L15 -497H158ZM894.0 11Q820.0 11 759.5 -21.5Q699.0 -54 663.5 -112.5Q628.0 -171 628.0 -248Q628.0 -327 664.0 -385.0Q700.0 -443 761.5 -475.5Q823.0 -508 901.0 -508Q987.0 -508 1039.5 -473.5Q1092.0 -439 1116.0 -380.0Q1140.0 -321 1140.0 -248Q1140.0 -204 1126.0 -158.5Q1112.0 -113 1083.0 -74.5Q1054.0 -36 1007.0 -12.5Q960.0 11 894.0 11ZM936.0 -89Q995.0 -89 1038.0 -109.0Q1081.0 -129 1104.0 -165.0Q1127.0 -201 1127.0 -248Q1127.0 -299 1103.5 -334.5Q1080.0 -370 1037.5 -388.5Q995.0 -407 936.0 -407Q853.0 -407 807.0 -363.5Q761.0 -320 761.0 -248Q761.0 -200 783.0 -164.5Q805.0 -129 844.5 -109.0Q884.0 -89 936.0 -89ZM1127.0 -497H1257.0V0H1136.0Q1136.0 0 1133.5 -19.5Q1131.0 -39 1129.0 -69.0Q1127.0 -99 1127.0 -128ZM1340.0 -497H1470.0V0H1340.0ZM1701.0 -508Q1747.0 -508 1786.0 -496.0Q1825.0 -484 1854.0 -459.0Q1883.0 -434 1899.0 -395.5Q1915.0 -357 1915.0 -304V0H1785.0V-281Q1785.0 -344 1754.5 -373.5Q1724.0 -403 1655.0 -403Q1603.0 -403 1561.0 -383.0Q1519.0 -363 1493.0 -332.5Q1467.0 -302 1463.0 -269L1462.0 -320Q1467.0 -355 1485.0 -388.0Q1503.0 -421 1533.5 -448.5Q1564.0 -476 1606.0 -492.0Q1648.0 -508 1701.0 -508ZM1963.0 -497H2349.0V-396H1963.0ZM2091.0 -633H2221.0V0H2091.0ZM2639.0 11Q2565.0 11 2504.5 -21.5Q2444.0 -54 2408.5 -112.5Q2373.0 -171 2373.0 -248Q2373.0 -327 2409.0 -385.0Q2445.0 -443 2506.5 -475.5Q2568.0 -508 2646.0 -508Q2732.0 -508 2784.5 -473.5Q2837.0 -439 2861.0 -380.0Q2885.0 -321 2885.0 -248Q2885.0 -204 2871.0 -158.5Q2857.0 -113 2828.0 -74.5Q2799.0 -36 2752.0 -12.5Q2705.0 11 2639.0 11ZM2681.0 -89Q2740.0 -89 2783.0 -109.0Q2826.0 -129 2849.0 -165.0Q2872.0 -201 2872.0 -248Q2872.0 -299 2848.5 -334.5Q2825.0 -370 2782.5 -388.5Q2740.0 -407 2681.0 -407Q2598.0 -407 2552.0 -363.5Q2506.0 -320 2506.0 -248Q2506.0 -200 2528.0 -164.5Q2550.0 -129 2589.5 -109.0Q2629.0 -89 2681.0 -89ZM2872.0 -497H3002.0V0H2881.0Q2881.0 0 2878.5 -19.5Q2876.0 -39 2874.0 -69.0Q2872.0 -99 2872.0 -128ZM3333.0 -76Q3252.0 -76 3190.5 -100.5Q3129.0 -125 3095.0 -173.0Q3061.0 -221 3061.0 -289Q3061.0 -356 3094.0 -405.0Q3127.0 -454 3188.5 -481.0Q3250.0 -508 3333.0 -508Q3356.0 -508 3377.5 -505.0Q3399.0 -502 3420.0 -497L3671.0 -496V-398Q3620.0 -397 3567.5 -410.5Q3515.0 -424 3475.0 -440L3472.0 -447Q3506.0 -431 3536.0 -407.5Q3566.0 -384 3584.5 -353.5Q3603.0 -323 3603.0 -283Q3603.0 -218 3570.0 -171.5Q3537.0 -125 3476.5 -100.5Q3416.0 -76 3333.0 -76ZM3500.0 205V181Q3500.0 135 3470.5 117.0Q3441.0 99 3390.0 99H3235.0Q3190.0 99 3159.5 92.0Q3129.0 85 3111.0 72.0Q3093.0 59 3085.0 41.5Q3077.0 24 3077.0 4Q3077.0 -36 3103.0 -56.5Q3129.0 -77 3173.0 -84.0Q3217.0 -91 3270.0 -87L3333.0 -76Q3270.0 -74 3239.5 -65.5Q3209.0 -57 3209.0 -32Q3209.0 -17 3221.0 -8.5Q3233.0 0 3255.0 0H3418.0Q3485.0 0 3532.5 14.5Q3580.0 29 3605.0 63.5Q3630.0 98 3630.0 158V205ZM3333.0 -170Q3376.0 -170 3408.5 -184.0Q3441.0 -198 3459.0 -224.5Q3477.0 -251 3477.0 -288Q3477.0 -326 3459.0 -353.0Q3441.0 -380 3409.0 -394.5Q3377.0 -409 3333.0 -409Q3290.0 -409 3257.0 -394.5Q3224.0 -380 3206.0 -353.0Q3188.0 -326 3188.0 -288Q3188.0 -251 3206.0 -224.5Q3224.0 -198 3256.5 -184.0Q3289.0 -170 3333.0 -170Z"/></svg>
+        </a>
+        <h1 class="product-name">Web Vitals</h1>
       </div>
+
+      <p class="page-url" id="page" title=""></p>
+
+      <div class="actions" role="group" aria-label="Actions">
+        <button type="button" id="theme-toggle" class="icon-button theme-toggle">
+          <svg class="when-dark" width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <path d="M10 2.5V5M10 15V17.5M17.5 10H15M5 10H2.5M15.3 4.7L13.54 6.46M6.46 13.54L4.7 15.3M15.3 15.3L13.54 13.54M6.46 6.46L4.7 4.7M13 10A3 3 0 1 1 7 10A3 3 0 0 1 13 10Z" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          <svg class="when-light" width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <path d="M16.5 12.2A6.5 6.5 0 0 1 7.8 3.5A6.5 6.5 0 1 0 16.5 12.2Z" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          <span class="visually-hidden when-light">Switch to dark theme</span>
+          <span class="visually-hidden when-dark">Switch to light theme</span>
+        </button>
+
+        <button type="button" id="sidePanel" class="icon-button sidePanel" title="Open in side panel" aria-label="Open in side panel">
+          <svg width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <rect x="2.75" y="3.75" width="14.5" height="12.5" rx="2" stroke="currentColor" stroke-width="1.5"/>
+            <path d="M12.5 4V16" stroke="currentColor" stroke-width="1.5"/>
+          </svg>
+        </button>
+
+        <button type="button" id="export-report" class="icon-button export-button" title="Export report as Markdown" aria-label="Export report as Markdown">
+          <svg width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <path d="M10 12.5V3.5M10 12.5L6.5 9M10 12.5L13.5 9M3.5 14.5V15.5C3.5 16.05 3.95 16.5 4.5 16.5H15.5C16.05 16.5 16.5 16.05 16.5 15.5V14.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <nav class="tab-navigation" role="tablist" aria-label="Analysis">
+      <button type="button" class="tab-button active" data-tab="vitals" role="tab" aria-selected="true" tabindex="0" id="vitals-tab-btn" aria-label="Web Vitals"><span class="tab-long">Web Vitals</span><span class="tab-short">Vitals</span></button>
+      <button type="button" class="tab-button" data-tab="server" role="tab" aria-selected="false" tabindex="-1" id="server-tab-btn">Server</button>
+      <button type="button" class="tab-button" data-tab="dns" role="tab" aria-selected="false" tabindex="-1" id="dns-tab-btn">DNS</button>
+      <button type="button" class="tab-button" data-tab="seo" role="tab" aria-selected="false" tabindex="-1" id="seo-tab-btn">SEO</button>
+      <button type="button" class="tab-button" data-tab="tech" role="tab" aria-selected="false" tabindex="-1" id="tech-tab-btn" aria-label="Tech stack"><span class="tab-long">Tech stack</span><span class="tab-short">Tech</span></button>
+      <button type="button" class="tab-button" data-tab="a11y" role="tab" aria-selected="false" tabindex="-1" id="a11y-tab-btn" aria-label="Accessibility"><span class="tab-long">Accessibility</span><span class="tab-short">A11y</span></button>
+    </nav>
+  </div>
+
+  <aside class="account-strip" id="account-strip" aria-label="Your account on the Web Vitals panel" hidden>
+    <p class="account-strip-text" id="account-strip-text" role="status"></p>
+    <div class="account-strip-actions">
+      <button type="button" class="button-quiet" id="account-strip-action" hidden></button>
+      <a class="link-button" id="account-strip-link" target="_blank" rel="noopener" hidden></a>
+      <button type="button" class="link-button" id="account-strip-hide" hidden>Hide</button>
     </div>
+  </aside>
 
-    <div class="fix-suggestions" id="vitals-fix-suggestions" style="display: none;">
-      <h3>Fix Suggestions</h3>
-      <ul id="vitals-fix-list"></ul>
-    </div>
+  <main class="tabs">
+    <!-- Web Vitals -->
+    <section class="tab-content active" id="vitals-tab" role="tabpanel" aria-labelledby="vitals-tab-btn" tabindex="0">
+      <div class="panel-stack">
+        <section class="panel" aria-labelledby="vitals-heading">
+          <div class="panel-head">
+            <h2 class="panel-title" id="vitals-heading">Core Web Vitals</h2>
+            <p class="panel-meta" id="status" role="status">Waiting for local data&hellip;</p>
+          </div>
 
-    <div class="metrics-container">
-      <template id="metric-template">
-        <div class="metric-wrapper">
-          <div class="metric">
-            <div class="metric-info">
-              <div class="metric-name">Metric Name</div>
-            </div>
+          <div class="metrics-head" aria-hidden="true">
+            <span>Metric</span>
+            <span>Your visit, on the real-user distribution</span>
+          </div>
 
-            <div class="metric-performance metadata">
-              <div class="metric-performance-local">
-                <div class="metric-performance-local-value-wrapper">
-                  <div class="metric-performance-local-value">Waiting&hellip;</div>
-                  <div class="info hidden" title="">
-                    <svg width="20" height="20" viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg">
-                      <path
-                        d="M10 1.66669C5.4 1.66669 1.66666 5.40002 1.66666 10C1.66666 14.6 5.4 18.3334 10 18.3334C14.6 18.3334 18.3333 14.6 18.3333 10C18.3333 5.40002 14.6 1.66669 10 1.66669ZM10.8333 14.1667H9.16666V9.16669H10.8333V14.1667ZM10.8333 7.50002H9.16666V5.83335H10.8333V7.50002Z" />
-                    </svg>
+          <div class="metrics-container">
+            <template id="metric-template">
+              <div class="metric-wrapper" tabindex="0">
+                <div class="metric">
+                  <div class="metric-info">
+                    <span class="metric-abbr"></span>
+                    <span class="metric-name">Metric name</span>
+                    <span class="info hidden" title="">
+                      <svg width="16" height="16" viewBox="0 0 20 20" aria-hidden="true">
+                        <path d="M10 1.67C5.4 1.67 1.67 5.4 1.67 10S5.4 18.33 10 18.33 18.33 14.6 18.33 10 14.6 1.67 10 1.67ZM10.83 14.17H9.17V9.17H10.83V14.17ZM10.83 7.5H9.17V5.83H10.83V7.5Z"/>
+                      </svg>
+                    </span>
+                  </div>
+
+                  <div class="metric-performance">
+                    <div class="metric-performance-local">
+                      <div class="metric-performance-local-value-wrapper">
+                        <div class="metric-performance-local-value num">Waiting&hellip;</div>
+                      </div>
+                    </div>
+
+                    <div class="metric-performance-distribution num">
+                      <div class="metric-performance-distribution-rating good">&nbsp;</div>
+                      <div class="metric-performance-distribution-rating needs-improvement"></div>
+                      <div class="metric-performance-distribution-rating poor"></div>
+                    </div>
+
+                    <div class="hovercard"></div>
                   </div>
                 </div>
               </div>
+            </template>
+          </div>
+        </section>
 
-              <div class="metric-performance-distribution">
-                <div class="metric-performance-distribution-rating good">&nbsp;</div>
-                <div class="metric-performance-distribution-rating needs-improvement"></div>
-                <div class="metric-performance-distribution-rating poor"></div>
+        <section class="callout callout-fix" id="vitals-fix-suggestions" aria-labelledby="vitals-fix-heading" hidden>
+          <h2 class="callout-title" id="vitals-fix-heading">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 1.5L9.6 6.4L14.5 8L9.6 9.6L8 14.5L6.4 9.6L1.5 8L6.4 6.4L8 1.5Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>
+            Fix suggestions
+          </h2>
+          <ul class="callout-list" id="vitals-fix-list"></ul>
+        </section>
+      </div>
+    </section>
+
+    <!-- Server -->
+    <section class="tab-content" id="server-tab" role="tabpanel" aria-labelledby="server-tab-btn" tabindex="0" hidden>
+      <div class="panel-stack">
+        <div class="tab-loading" id="server-loading" hidden>
+          <progress class="spinner" aria-label="Loading"></progress>
+          <span>Looking up the server&hellip;</span>
+        </div>
+
+        <section class="panel" aria-labelledby="server-heading">
+          <div class="panel-head">
+            <h2 class="panel-title" id="server-heading">Server</h2>
+            <p class="panel-meta" id="server-meta"></p>
+          </div>
+          <dl class="info-grid">
+            <div class="info-item"><dt class="info-label">IP address</dt><dd class="info-value mono" id="server-ip">-</dd></div>
+            <div class="info-item"><dt class="info-label">Hostname</dt><dd class="info-value mono" id="server-hostname">-</dd></div>
+            <div class="info-item"><dt class="info-label">Location</dt><dd class="info-value" id="server-location">-</dd></div>
+            <div class="info-item"><dt class="info-label">Country</dt><dd class="info-value" id="server-country">-</dd></div>
+            <div class="info-item"><dt class="info-label">Region</dt><dd class="info-value" id="server-region">-</dd></div>
+            <div class="info-item"><dt class="info-label">Timezone</dt><dd class="info-value" id="server-timezone">-</dd></div>
+            <div class="info-item"><dt class="info-label">ISP</dt><dd class="info-value" id="server-isp">-</dd></div>
+            <div class="info-item"><dt class="info-label">Organization</dt><dd class="info-value" id="server-org">-</dd></div>
+            <div class="info-item info-item-full"><dt class="info-label">ASN</dt><dd class="info-value mono" id="server-asn">-</dd></div>
+          </dl>
+          <p class="inline-warning" id="server-note" role="status" hidden></p>
+        </section>
+
+        <section class="panel" aria-labelledby="server-delivery-heading">
+          <div class="panel-head">
+            <h2 class="panel-title" id="server-delivery-heading">Delivery</h2>
+            <p class="panel-meta" id="server-delivery-meta"></p>
+          </div>
+          <dl class="check-list" id="server-delivery"></dl>
+        </section>
+
+        <section class="panel" aria-labelledby="server-security-heading">
+          <div class="panel-head">
+            <h2 class="panel-title" id="server-security-heading">Security headers</h2>
+            <span class="panel-meta num" id="server-security-meta"></span>
+          </div>
+          <dl class="check-list" id="server-security"></dl>
+        </section>
+      </div>
+    </section>
+
+    <!-- DNS -->
+    <section class="tab-content" id="dns-tab" role="tabpanel" aria-labelledby="dns-tab-btn" tabindex="0" hidden>
+      <div class="panel-stack">
+        <div class="tab-loading" id="dns-loading" hidden>
+          <progress class="spinner" aria-label="Loading"></progress>
+          <span>Resolving DNS records&hellip;</span>
+        </div>
+
+        <section class="panel" aria-labelledby="dns-heading">
+          <div class="panel-head">
+            <h2 class="panel-title" id="dns-heading">DNS records</h2>
+            <p class="panel-meta" id="dns-meta"></p>
+          </div>
+          <dl class="info-grid">
+            <div class="info-item"><dt class="info-label">Domain</dt><dd class="info-value mono" id="dns-domain">-</dd></div>
+            <div class="info-item"><dt class="info-label">CNAME</dt><dd class="info-value mono" id="dns-cname">-</dd></div>
+            <div class="info-item"><dt class="info-label">A record</dt><dd class="info-value mono" id="dns-a-record">-</dd></div>
+            <div class="info-item"><dt class="info-label">AAAA record</dt><dd class="info-value mono" id="dns-aaaa-record">-</dd></div>
+            <div class="info-item"><dt class="info-label">MX records</dt><dd class="info-value mono" id="dns-mx">-</dd></div>
+            <div class="info-item"><dt class="info-label">Name servers</dt><dd class="info-value mono" id="dns-ns">-</dd></div>
+            <div class="info-item info-item-full"><dt class="info-label">TXT records</dt><dd class="info-value mono" id="dns-txt">-</dd></div>
+            <div class="info-item info-item-full"><dt class="info-label">SOA</dt><dd class="info-value mono" id="dns-soa">-</dd></div>
+          </dl>
+          <p class="inline-warning" id="dns-note" role="status" hidden></p>
+        </section>
+
+        <section class="panel" id="dns-subdomains-container" aria-labelledby="dns-subdomains-heading" hidden>
+          <div class="panel-head">
+            <h2 class="panel-title" id="dns-subdomains-heading">Discovered subdomains</h2>
+          </div>
+          <dl class="info-grid" id="dns-subdomains-grid"></dl>
+        </section>
+      </div>
+    </section>
+
+    <!-- SEO -->
+    <section class="tab-content" id="seo-tab" role="tabpanel" aria-labelledby="seo-tab-btn" tabindex="0" hidden>
+      <div class="panel-stack">
+        <div class="tab-loading" id="seo-loading" hidden>
+          <progress class="spinner" aria-label="Loading"></progress>
+          <span>Analysing the page&hellip;</span>
+        </div>
+
+        <p class="inline-warning" id="seo-error" role="status" hidden></p>
+
+        <div class="subtabs" role="tablist" aria-label="SEO sections">
+          <button type="button" class="subtab" role="tab" data-subtab="overview" id="seo-sub-overview-btn" aria-selected="true" tabindex="0">Overview</button>
+          <button type="button" class="subtab" role="tab" data-subtab="indexing" id="seo-sub-indexing-btn" aria-selected="false" tabindex="-1">Indexing</button>
+          <button type="button" class="subtab" role="tab" data-subtab="headings" id="seo-sub-headings-btn" aria-selected="false" tabindex="-1">Headings</button>
+          <button type="button" class="subtab" role="tab" data-subtab="links" id="seo-sub-links-btn" aria-selected="false" tabindex="-1">Links</button>
+          <button type="button" class="subtab" role="tab" data-subtab="images" id="seo-sub-images-btn" aria-selected="false" tabindex="-1">Images</button>
+          <button type="button" class="subtab" role="tab" data-subtab="schema" id="seo-sub-schema-btn" aria-selected="false" tabindex="-1">Schema</button>
+          <button type="button" class="subtab" role="tab" data-subtab="social" id="seo-sub-social-btn" aria-selected="false" tabindex="-1">Social</button>
+        </div>
+
+        <div class="subpanel" role="tabpanel" id="seo-sub-overview" aria-labelledby="seo-sub-overview-btn" tabindex="0">
+          <section class="panel" aria-labelledby="seo-summary-heading">
+            <div class="summary">
+              <div class="score-ring score-ring-lg">
+                <svg viewBox="0 0 100 100" aria-hidden="true">
+                  <circle class="score-track" cx="50" cy="50" r="45"></circle>
+                  <circle class="score-fill" cx="50" cy="50" r="45" id="seo-score-circle"></circle>
+                </svg>
+                <span class="score-value num" id="seo-score-text">-</span>
               </div>
-
-              <div class="hovercard"></div>
+              <div class="summary-text">
+                <h2 class="summary-title" id="seo-summary-heading">On-page SEO score</h2>
+                <p class="summary-line">
+                  <span class="indexability-badge" id="seo-indexability-status">-</span>
+                  <span id="seo-verdict"></span>
+                </p>
+              </div>
             </div>
-          </div>
+            <dl class="stat-strip">
+              <div class="stat"><dt>Words</dt><dd class="num" id="seo-word-count">-</dd></div>
+              <div class="stat"><dt>H1</dt><dd class="num" id="seo-h1-count">-</dd></div>
+              <div class="stat"><dt>H2</dt><dd class="num" id="seo-h2-count">-</dd></div>
+              <div class="stat"><dt>Images</dt><dd class="num" id="seo-sum-images">-</dd></div>
+              <div class="stat"><dt>Internal links</dt><dd class="num" id="seo-sum-internal">-</dd></div>
+              <div class="stat"><dt>External links</dt><dd class="num" id="seo-sum-external">-</dd></div>
+            </dl>
+          </section>
+
+          <section class="panel" id="seo-todo" aria-labelledby="seo-todo-heading" hidden>
+            <div class="panel-head">
+              <h2 class="panel-title" id="seo-todo-heading">To fix</h2>
+              <span class="count-badge num" id="seo-issue-count"></span>
+            </div>
+            <ul class="issue-list" id="seo-issues-list"></ul>
+          </section>
+
+          <section class="panel" aria-labelledby="seo-serp-heading">
+            <div class="panel-head"><h2 class="panel-title" id="seo-serp-heading">Search preview</h2></div>
+            <div class="serp">
+              <p class="serp-url" id="seo-serp-url"></p>
+              <p class="serp-title info-value" id="seo-title">-</p>
+              <p class="serp-description info-value" id="seo-description">-</p>
+            </div>
+            <dl class="length-list">
+              <div class="length">
+                <dt>Title length</dt>
+                <dd>
+                  <meter id="seo-title-meter" min="0" max="80" low="30" high="60" optimum="45" value="0"></meter>
+                  <span class="num" id="seo-title-length">-</span>
+                </dd>
+              </div>
+              <div class="length">
+                <dt>Description length</dt>
+                <dd>
+                  <meter id="seo-description-meter" min="0" max="220" low="120" high="160" optimum="140" value="0"></meter>
+                  <span class="num" id="seo-description-length">-</span>
+                </dd>
+              </div>
+            </dl>
+          </section>
         </div>
-      </template>
-    </div>
-  </main>
 
-  <!-- Server Info Tab -->
-  <main class="tab-content" id="server-tab" role="tabpanel" aria-labelledby="server-tab-btn">
-    <div class="tab-loading" id="server-loading" style="display: none;">
-      <div class="spinner"></div>
-      <span>Loading Server Info...</span>
-    </div>
-    <div class="server-info-container">
-      <div class="server-info-section">
-        <h2>Server Information</h2>
+        <div class="subpanel" role="tabpanel" id="seo-sub-indexing" aria-labelledby="seo-sub-indexing-btn" tabindex="0" hidden>
+          <section class="panel" aria-labelledby="seo-checks-heading">
+            <div class="panel-head">
+              <h2 class="panel-title" id="seo-checks-heading">Indexability</h2>
+              <p class="panel-meta" id="seo-checks-meta"></p>
+            </div>
+            <dl class="check-list" id="seo-checks"></dl>
+          </section>
 
-        <div class="info-grid">
-          <div class="info-item">
-            <div class="info-label">IP Address</div>
-            <div class="info-value" id="server-ip">-</div>
-          </div>
+          <section class="panel" aria-labelledby="seo-crawlers-heading">
+            <div class="panel-head">
+              <h2 class="panel-title" id="seo-crawlers-heading">Crawler access</h2>
+              <p class="panel-meta" id="seo-crawlers-meta"></p>
+            </div>
+            <dl class="check-list" id="seo-crawlers"></dl>
+            <p class="inline-warning" id="seo-robots-note" hidden></p>
+          </section>
 
-          <div class="info-item">
-            <div class="info-label">Location</div>
-            <div class="info-value" id="server-location">-</div>
-          </div>
+          <section class="panel" id="seo-rendering-section" aria-labelledby="seo-rendering-heading">
+            <div class="panel-head">
+              <h2 class="panel-title" id="seo-rendering-heading">Source and rendered page</h2>
+              <p class="panel-meta" id="seo-rendering-meta"></p>
+            </div>
+            <table class="compare" id="seo-rendering-table">
+              <thead><tr><th scope="col">Element</th><th scope="col">HTML source</th><th scope="col">After JavaScript</th></tr></thead>
+              <tbody id="seo-rendering"></tbody>
+            </table>
+            <p class="inline-warning" id="seo-rendering-note" hidden></p>
+          </section>
 
-          <div class="info-item">
-            <div class="info-label">Country</div>
-            <div class="info-value" id="server-country">-</div>
-          </div>
+          <section class="panel" id="seo-hreflang-section" aria-labelledby="seo-hreflang-heading" hidden>
+            <div class="panel-head">
+              <h2 class="panel-title" id="seo-hreflang-heading">hreflang</h2>
+              <span class="panel-meta num" id="seo-hreflang-count"></span>
+            </div>
+            <ul class="hreflang-list" id="seo-hreflang-grid"></ul>
+            <p class="inline-warning" id="seo-hreflang-warning" hidden></p>
+          </section>
 
-          <div class="info-item">
-            <div class="info-label">Region</div>
-            <div class="info-value" id="server-region">-</div>
-          </div>
-
-          <div class="info-item">
-            <div class="info-label">Timezone</div>
-            <div class="info-value" id="server-timezone">-</div>
-          </div>
-
-          <div class="info-item">
-            <div class="info-label">ISP</div>
-            <div class="info-value" id="server-isp">-</div>
-          </div>
-
-          <div class="info-item">
-            <div class="info-label">Organization</div>
-            <div class="info-value" id="server-org">-</div>
-          </div>
-
-          <div class="info-item">
-            <div class="info-label">ASN</div>
-            <div class="info-value" id="server-asn">-</div>
-          </div>
-
-          <div class="info-item">
-            <div class="info-label">Hostname</div>
-            <div class="info-value" id="server-hostname">-</div>
-          </div>
+          <section class="panel" id="seo-redirect-section" aria-labelledby="seo-redirect-heading" hidden>
+            <div class="panel-head">
+              <h2 class="panel-title" id="seo-redirect-heading">Redirect chain</h2>
+              <span class="panel-meta num" id="seo-redirect-count"></span>
+            </div>
+            <ol class="redirect-chain" id="seo-redirect-chain"></ol>
+          </section>
         </div>
+
+        <div class="subpanel" role="tabpanel" id="seo-sub-headings" aria-labelledby="seo-sub-headings-btn" tabindex="0" hidden>
+          <section class="panel" id="seo-heading-section" aria-labelledby="seo-outline-heading" hidden>
+            <div class="panel-head">
+              <h2 class="panel-title" id="seo-outline-heading">Heading outline</h2>
+              <span class="panel-meta num" id="seo-heading-count"></span>
+              <button type="button" class="button-quiet" data-highlight="headings" aria-pressed="false">Show on page</button>
+            </div>
+            <ol class="heading-outline" id="seo-heading-outline"></ol>
+            <p class="inline-warning" id="seo-heading-warning" hidden>Heading levels are skipped: the rows marked in red jump more than one level.</p>
+          </section>
+          <p class="empty-note">No headings were found on this page.</p>
+        </div>
+
+        <div class="subpanel" role="tabpanel" id="seo-sub-links" aria-labelledby="seo-sub-links-btn" tabindex="0" hidden>
+          <section class="panel" aria-labelledby="seo-links-heading">
+            <div class="panel-head">
+              <h2 class="panel-title" id="seo-links-heading">Links</h2>
+              <button type="button" class="button-quiet" data-highlight="nofollow" aria-pressed="false">Show nofollow on page</button>
+              <button type="button" class="button-quiet" id="seo-links-check">Check for broken links</button>
+            </div>
+            <dl class="stat-strip stat-strip-5">
+              <div class="stat"><dt>Internal</dt><dd class="num" id="seo-links-internal">-</dd></div>
+              <div class="stat"><dt>External</dt><dd class="num" id="seo-links-external">-</dd></div>
+              <div class="stat"><dt>Unique URLs</dt><dd class="num" id="seo-links-unique">-</dd></div>
+              <div class="stat"><dt>Nofollow</dt><dd class="num" id="seo-links-nofollow">-</dd></div>
+              <div class="stat"><dt>No anchor text</dt><dd class="num" id="seo-links-empty">-</dd></div>
+            </dl>
+            <div class="filter-row" role="group" aria-label="Filter links">
+              <button type="button" class="filter" data-filter="all" aria-pressed="true">All</button>
+              <button type="button" class="filter" data-filter="internal" aria-pressed="false">Internal</button>
+              <button type="button" class="filter" data-filter="external" aria-pressed="false">External</button>
+              <button type="button" class="filter" data-filter="nofollow" aria-pressed="false">Nofollow</button>
+              <button type="button" class="filter" data-filter="broken" aria-pressed="false" id="seo-links-filter-broken" hidden>Broken</button>
+              <span class="filter-status num" id="seo-links-status" role="status"></span>
+            </div>
+            <ul class="row-list" id="seo-links-list"></ul>
+          </section>
+        </div>
+
+        <div class="subpanel" role="tabpanel" id="seo-sub-images" aria-labelledby="seo-sub-images-btn" tabindex="0" hidden>
+          <section class="panel" aria-labelledby="seo-images-heading">
+            <div class="panel-head">
+              <h2 class="panel-title" id="seo-images-heading">Images</h2>
+              <span class="panel-meta num" id="seo-images-weight"></span>
+              <button type="button" class="button-quiet" data-highlight="images" aria-pressed="false">Show missing alt on page</button>
+            </div>
+            <dl class="stat-strip stat-strip-5">
+              <div class="stat"><dt>Images</dt><dd class="num" id="seo-images-count">-</dd></div>
+              <div class="stat"><dt>No alt attribute</dt><dd class="num" id="seo-images-no-alt">-</dd></div>
+              <div class="stat"><dt>No dimensions</dt><dd class="num" id="seo-images-no-size">-</dd></div>
+              <div class="stat"><dt>Oversized</dt><dd class="num" id="seo-images-oversized">-</dd></div>
+              <div class="stat"><dt>Over 300 KB</dt><dd class="num" id="seo-images-heavy">-</dd></div>
+            </dl>
+            <ul class="row-list" id="seo-images-list"></ul>
+          </section>
+        </div>
+
+        <div class="subpanel" role="tabpanel" id="seo-sub-schema" aria-labelledby="seo-sub-schema-btn" tabindex="0" hidden>
+          <section class="panel" id="seo-schema-section" aria-labelledby="seo-schema-heading" hidden>
+            <div class="panel-head">
+              <h2 class="panel-title" id="seo-schema-heading">Structured data</h2>
+              <span class="panel-meta" id="seo-schema-meta"></span>
+            </div>
+            <div class="schema-list" id="seo-schema-list"></div>
+          </section>
+          <p class="empty-note">No structured data (JSON-LD or microdata) was found on this page.</p>
+        </div>
+
+        <div class="subpanel" role="tabpanel" id="seo-sub-social" aria-labelledby="seo-sub-social-btn" tabindex="0" hidden>
+          <section class="panel" aria-labelledby="seo-social-heading">
+            <div class="panel-head">
+              <h2 class="panel-title" id="seo-social-heading">Social sharing</h2>
+              <span class="panel-meta" id="seo-social-meta"></span>
+            </div>
+            <div class="share-card" id="seo-share-card">
+              <div class="share-text">
+                <p class="share-title info-value" id="seo-og-title">-</p>
+                <p class="share-description info-value" id="seo-og-description">-</p>
+              </div>
+            </div>
+            <dl class="check-list" id="seo-social-checks"></dl>
+          </section>
+        </div>
+
       </div>
-    </div>
-  </main>
+    </section>
 
-  <!-- DNS Info Tab -->
-  <main class="tab-content" id="dns-tab" role="tabpanel" aria-labelledby="dns-tab-btn">
-    <div class="tab-loading" id="dns-loading" style="display: none;">
-      <div class="spinner"></div>
-      <span>Loading DNS Info...</span>
-    </div>
-    <div class="server-info-container">
-      <div class="server-info-section">
-        <h2>DNS Information</h2>
-
-        <div class="info-grid">
-          <div class="info-item">
-            <div class="info-label">Domain</div>
-            <div class="info-value" id="dns-domain">-</div>
-          </div>
-
-          <div class="info-item">
-            <div class="info-label">IP Address (A Record)</div>
-            <div class="info-value" id="dns-a-record">-</div>
-          </div>
-
-          <div class="info-item">
-            <div class="info-label">IPv6 Address (AAAA Record)</div>
-            <div class="info-value" id="dns-aaaa-record">-</div>
-          </div>
-
-          <div class="info-item">
-            <div class="info-label">CNAME</div>
-            <div class="info-value" id="dns-cname">-</div>
-          </div>
-
-          <div class="info-item">
-            <div class="info-label">MX Records</div>
-            <div class="info-value" id="dns-mx">-</div>
-          </div>
-
-          <div class="info-item">
-            <div class="info-label">NS (Name Servers)</div>
-            <div class="info-value" id="dns-ns">-</div>
-          </div>
-
-          <div class="info-item">
-            <div class="info-label">TXT Records</div>
-            <div class="info-value" id="dns-txt">-</div>
-          </div>
-
-          <div class="info-item">
-            <div class="info-label">SOA (Start of Authority)</div>
-            <div class="info-value" id="dns-soa">-</div>
-          </div>
+    <!-- Tech stack -->
+    <section class="tab-content" id="tech-tab" role="tabpanel" aria-labelledby="tech-tab-btn" tabindex="0" hidden>
+      <div class="panel-stack">
+        <div class="tab-loading" id="tech-loading" hidden>
+          <progress class="spinner" aria-label="Loading"></progress>
+          <span>Detecting technologies&hellip;</span>
         </div>
 
-        <!-- Subdomains -->
-        <div id="dns-subdomains-container" style="display: none; margin-top: 1.5rem;">
-          <h3>Discovered Subdomains</h3>
-          <div class="info-grid" id="dns-subdomains-grid">
-            <!-- Populated dynamically -->
-          </div>
-        </div>
-      </div>
-    </div>
-  </main>
-
-  <!-- SEO Tab -->
-  <main class="tab-content" id="seo-tab" role="tabpanel" aria-labelledby="seo-tab-btn">
-    <div class="tab-loading" id="seo-loading" style="display: none;">
-      <div class="spinner"></div>
-      <span>Loading SEO Analysis...</span>
-    </div>
-    <div class="server-info-container">
-      <div class="server-info-section">
-        <h2>SEO Analysis</h2>
-
-        <!-- SEO Score -->
-        <div class="seo-score-container">
-          <div class="seo-score-wrapper">
-            <div class="seo-score-circle">
-              <svg viewBox="0 0 100 100">
-                <circle class="seo-score-bg" cx="50" cy="50" r="45"></circle>
-                <circle class="seo-score-fill" cx="50" cy="50" r="45" id="domain-authority-circle"></circle>
-              </svg>
-              <div class="seo-score-text" id="domain-authority-text">-</div>
-            </div>
-            <div class="seo-score-label">Domain Authority</div>
-          </div>
-
-          <div class="seo-score-wrapper">
-            <div class="seo-score-circle">
-              <svg viewBox="0 0 100 100">
-                <circle class="seo-score-bg" cx="50" cy="50" r="45"></circle>
-                <circle class="seo-score-fill" cx="50" cy="50" r="45" id="domain-rating-circle"></circle>
-              </svg>
-              <div class="seo-score-text" id="domain-rating-text">-</div>
-            </div>
-            <div class="seo-score-label">Domain Rating</div>
-          </div>
-
-          <div class="seo-score-wrapper">
-            <div class="seo-score-circle">
-              <svg viewBox="0 0 100 100">
-                <circle class="seo-score-bg" cx="50" cy="50" r="45"></circle>
-                <circle class="seo-score-fill" cx="50" cy="50" r="45" id="seo-score-circle"></circle>
-              </svg>
-              <div class="seo-score-text" id="seo-score-text">-</div>
-            </div>
-            <div class="seo-score-label">SEO Score</div>
-          </div>
-        </div>
-
-        <!-- SEO Fix Suggestions -->
-        <div class="fix-suggestions" id="seo-fix-suggestions" style="display: none;">
-          <h3>Fix Suggestions</h3>
-          <ul id="seo-fix-list"></ul>
-        </div>
-
-        <!-- SEO Issues -->
-        <div class="seo-issues" id="seo-issues-container" style="display: none;">
-          <h3>Issues Found</h3>
-          <ul id="seo-issues-list"></ul>
-        </div>
-
-        <!-- Basic SEO Info -->
-        <h3>Basic Information</h3>
-        <div class="info-grid">
-          <div class="info-item info-item-full">
-            <div class="info-label">Title</div>
-            <div class="info-value info-value-wrap" id="seo-title">-</div>
-            <div class="info-meta" id="seo-title-length">-</div>
-          </div>
-
-          <div class="info-item info-item-full">
-            <div class="info-label">Meta Description</div>
-            <div class="info-value info-value-wrap" id="seo-description">-</div>
-            <div class="info-meta" id="seo-description-length">-</div>
-          </div>
-
-          <div class="info-item">
-            <div class="info-label">Canonical URL</div>
-            <div class="info-value info-value-wrap" id="seo-canonical">-</div>
-          </div>
-
-          <div class="info-item">
-            <div class="info-label">Robots</div>
-            <div class="info-value" id="seo-robots">-</div>
-          </div>
-
-          <div class="info-item">
-            <div class="info-label">Language</div>
-            <div class="info-value" id="seo-language">-</div>
-          </div>
-
-          <div class="info-item">
-            <div class="info-label">Viewport</div>
-            <div class="info-value info-value-wrap" id="seo-viewport">-</div>
-          </div>
-
-          <div class="info-item">
-            <div class="info-label">Charset</div>
-            <div class="info-value" id="seo-charset">-</div>
-          </div>
-        </div>
-
-        <!-- Indexability Audit (v3.0) -->
-        <h3>Indexability Audit</h3>
-        <div class="info-grid">
-          <div class="info-item info-item-full">
-            <div class="info-label">Status</div>
-            <div class="info-value" id="seo-indexability-status">-</div>
-          </div>
-          <div class="info-item">
-            <div class="info-label">Meta Robots</div>
-            <div class="info-value" id="seo-meta-robots">-</div>
-          </div>
-          <div class="info-item">
-            <div class="info-label">X-Robots-Tag</div>
-            <div class="info-value" id="seo-x-robots-tag">-</div>
-          </div>
-          <div class="info-item">
-            <div class="info-label">robots.txt</div>
-            <div class="info-value" id="seo-robots-txt-status">-</div>
-          </div>
-          <div class="info-item">
-            <div class="info-label">HTTP Status</div>
-            <div class="info-value" id="seo-http-status">-</div>
-          </div>
-        </div>
-
-        <!-- Redirect Chain (v3.0) -->
-        <div id="seo-redirect-section" style="display: none; margin-top: 1.5rem;">
-          <h3>Redirect Chain</h3>
-          <div class="redirect-chain" id="seo-redirect-chain"></div>
-        </div>
-
-        <!-- hreflang (v3.0) -->
-        <div id="seo-hreflang-section" style="display: none; margin-top: 1.5rem;">
-          <h3>hreflang Tags</h3>
-          <div class="info-grid" id="seo-hreflang-grid"></div>
-          <div class="hreflang-warning" id="seo-hreflang-warning" style="display: none;">
-            ⚠️ Missing x-default for multi-language site
-          </div>
-        </div>
-
-        <!-- Heading Outline (v3.0) -->
-        <div id="seo-heading-section" style="display: none; margin-top: 1.5rem;">
-          <h3>Heading Outline</h3>
-          <div class="heading-outline" id="seo-heading-outline"></div>
-          <div class="heading-warning" id="seo-heading-warning" style="display: none;">
-            ⚠️ Skipped heading levels detected
-          </div>
-        </div>
-
-        <!-- Sitemap (v3.0) -->
-        <div id="seo-sitemap-section" style="display: none; margin-top: 1.5rem;">
-          <h3>Sitemap</h3>
-          <div class="info-grid">
+        <section class="panel" aria-labelledby="tech-heading">
+          <div class="panel-head"><h2 class="panel-title" id="tech-heading">Technology stack</h2></div>
+          <dl class="info-grid info-grid-rows">
+            <div class="info-item"><dt class="info-label">Frameworks</dt><dd class="info-value chips" id="tech-frameworks">-</dd></div>
+            <div class="info-item"><dt class="info-label">UI and styling</dt><dd class="info-value chips" id="tech-ui">-</dd></div>
+            <div class="info-item"><dt class="info-label">Libraries</dt><dd class="info-value chips" id="tech-libraries">-</dd></div>
+            <div class="info-item"><dt class="info-label">Analytics and tools</dt><dd class="info-value chips" id="tech-analytics">-</dd></div>
+            <div class="info-item"><dt class="info-label">Fonts</dt><dd class="info-value chips" id="tech-fonts">-</dd></div>
+            <div class="info-item"><dt class="info-label">Hosting and CDN</dt><dd class="info-value chips" id="tech-hosting">-</dd></div>
             <div class="info-item">
-              <div class="info-label">Type</div>
-              <div class="info-value" id="seo-sitemap-type">-</div>
+              <dt class="info-label">Server</dt>
+              <dd class="info-value" id="tech-server">-</dd>
+              <dd class="info-meta" id="tech-language"></dd>
             </div>
-            <div class="info-item">
-              <div class="info-label">URL Count</div>
-              <div class="info-value" id="seo-sitemap-url-count">-</div>
+            <div class="info-item" id="tech-platform-row" hidden><dt class="info-label">Platform</dt><dd class="info-value chips" id="tech-platform">-</dd></div>
+          </dl>
+        </section>
+      </div>
+    </section>
+
+    <!-- Accessibility -->
+    <section class="tab-content" id="a11y-tab" role="tabpanel" aria-labelledby="a11y-tab-btn" tabindex="0" hidden>
+      <div class="panel-stack">
+        <div class="tab-loading" id="a11y-loading" hidden>
+          <progress class="spinner" aria-label="Loading"></progress>
+          <span>Auditing accessibility&hellip;</span>
+        </div>
+
+        <p class="inline-warning" id="a11y-error" role="status" hidden></p>
+
+        <section class="panel" aria-labelledby="a11y-heading">
+          <h2 class="visually-hidden" id="a11y-heading">Accessibility score</h2>
+          <div class="score-row score-row-split">
+            <div class="score">
+              <div class="score-ring">
+                <svg viewBox="0 0 100 100" aria-hidden="true">
+                  <circle class="score-track" cx="50" cy="50" r="45"></circle>
+                  <circle class="score-fill" cx="50" cy="50" r="45" id="a11y-score-circle"></circle>
+                </svg>
+                <span class="score-value num" id="a11y-score-text">-</span>
+              </div>
+              <span class="score-label">Accessibility score</span>
             </div>
+            <dl class="stat-list">
+              <div class="stat stat-wide"><dt>Automated checks</dt><dd id="a11y-level">-</dd></div>
+              <div class="stat"><dt>Images</dt><dd class="num" id="a11y-stats-images">-</dd></div>
+              <div class="stat"><dt>Links</dt><dd class="num" id="a11y-stats-links">-</dd></div>
+              <div class="stat"><dt>Buttons</dt><dd class="num" id="a11y-stats-buttons">-</dd></div>
+              <div class="stat"><dt>Inputs</dt><dd class="num" id="a11y-stats-inputs">-</dd></div>
+            </dl>
           </div>
-        </div>
+          <p class="panel-note" id="a11y-note"></p>
+        </section>
 
-        <!-- Content Analysis -->
-        <h3>Content Analysis</h3>
-        <div class="info-grid">
-          <div class="info-item">
-            <div class="info-label">Word Count</div>
-            <div class="info-value" id="seo-word-count">-</div>
-          </div>
+        <section class="callout callout-fix" id="a11y-fix-suggestions" aria-labelledby="a11y-fix-heading" hidden>
+          <h2 class="callout-title" id="a11y-fix-heading">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 1.5L9.6 6.4L14.5 8L9.6 9.6L8 14.5L6.4 9.6L1.5 8L6.4 6.4L8 1.5Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>
+            Fix suggestions
+          </h2>
+          <ul class="callout-list" id="a11y-fix-list"></ul>
+        </section>
 
-          <div class="info-item">
-            <div class="info-label">H1 Tags</div>
-            <div class="info-value" id="seo-h1-count">-</div>
-          </div>
+        <section class="callout callout-warn" id="a11y-issues-container" aria-labelledby="a11y-issues-heading" hidden>
+          <h2 class="callout-title" id="a11y-issues-heading">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 2L14.5 13.5H1.5L8 2Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M8 6.5V9.5M8 11.25V11.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+            Issues found
+          </h2>
+          <ul class="callout-list" id="a11y-issues-list"></ul>
+        </section>
 
-          <div class="info-item">
-            <div class="info-label">H2 Tags</div>
-            <div class="info-value" id="seo-h2-count">-</div>
-          </div>
-
-          <div class="info-item">
-            <div class="info-label">Total Images</div>
-            <div class="info-value" id="seo-images-count">-</div>
-          </div>
-
-          <div class="info-item">
-            <div class="info-label">Images Without Alt</div>
-            <div class="info-value" id="seo-images-no-alt">-</div>
-          </div>
-
-          <div class="info-item">
-            <div class="info-label">Internal Links</div>
-            <div class="info-value" id="seo-links-internal">-</div>
-          </div>
-
-          <div class="info-item">
-            <div class="info-label">External Links</div>
-            <div class="info-value" id="seo-links-external">-</div>
-          </div>
-
-          <div class="info-item">
-            <div class="info-label">Favicon</div>
-            <div class="info-value" id="seo-favicon">-</div>
-          </div>
-
-          <div class="info-item">
-            <div class="info-label">Deprecated Tags</div>
-            <div class="info-value" id="seo-deprecated-tags">-</div>
-          </div>
-        </div>
-
-        <!-- Structured Data -->
-        <h3>Structured Data</h3>
-        <div class="info-grid">
-          <div class="info-item info-item-full">
-            <div class="info-label">Schema.org Present</div>
-            <div class="info-value" id="seo-schema">-</div>
-          </div>
-
-          <div class="info-item info-item-full">
-            <div class="info-label">Schema Types</div>
-            <div class="info-value info-value-wrap" id="seo-schema-types">-</div>
-          </div>
-        </div>
-
-        <!-- Open Graph -->
-        <h3>Open Graph (Facebook)</h3>
-        <div class="info-grid">
-          <div class="info-item info-item-full">
-            <div class="info-label">OG Title</div>
-            <div class="info-value info-value-wrap" id="seo-og-title">-</div>
-          </div>
-
-          <div class="info-item info-item-full">
-            <div class="info-label">OG Description</div>
-            <div class="info-value info-value-wrap" id="seo-og-description">-</div>
-          </div>
-
-          <div class="info-item info-item-full">
-            <div class="info-label">OG Image</div>
-            <div class="info-value info-value-wrap" id="seo-og-image">-</div>
-          </div>
-
-          <div class="info-item info-item-full">
-            <div class="info-label">OG Type</div>
-            <div class="info-value" id="seo-og-type">-</div>
-          </div>
-        </div>
-
-        <!-- Twitter Card -->
-        <h3>Twitter Card</h3>
-        <div class="info-grid">
-          <div class="info-item info-item-full">
-            <div class="info-label">Card Type</div>
-            <div class="info-value" id="seo-twitter-card">-</div>
-          </div>
-
-          <div class="info-item info-item-full">
-            <div class="info-label">Twitter Title</div>
-            <div class="info-value info-value-wrap" id="seo-twitter-title">-</div>
-          </div>
-
-          <div class="info-item info-item-full">
-            <div class="info-label">Twitter Description</div>
-            <div class="info-value info-value-wrap" id="seo-twitter-description">-</div>
-          </div>
-
-          <div class="info-item info-item-full">
-            <div class="info-label">Twitter Image</div>
-            <div class="info-value info-value-wrap" id="seo-twitter-image">-</div>
-          </div>
-        </div>
+        <section class="callout callout-good" id="a11y-good-container" aria-labelledby="a11y-good-heading" hidden>
+          <h2 class="callout-title" id="a11y-good-heading">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="6.5" stroke="currentColor" stroke-width="1.4"/><path d="M5.25 8.25L7.1 10L10.75 6.25" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            Good practices
+          </h2>
+          <ul class="callout-list" id="a11y-good-list"></ul>
+        </section>
       </div>
-    </div>
+    </section>
   </main>
-
-  <!-- Tech Stack Tab -->
-  <main class="tab-content" id="tech-tab" role="tabpanel" aria-labelledby="tech-tab-btn">
-    <div class="tab-loading" id="tech-loading" style="display: none;">
-      <div class="spinner"></div>
-      <span>Loading Tech Stack...</span>
-    </div>
-    <div class="server-info-container">
-      <div class="server-info-section">
-        <h2>Technology Stack</h2>
-
-        <div class="info-grid">
-          <div class="info-item info-item-full">
-            <div class="info-label">CMS / Generator</div>
-            <div class="info-value" id="tech-cms">-</div>
-          </div>
-
-          <div class="info-item info-item-full">
-            <div class="info-label">Server & Backend</div>
-            <div class="info-value" id="tech-server">-</div>
-            <div class="info-meta" id="tech-language"></div>
-          </div>
-
-          <div class="info-item info-item-full">
-            <div class="info-label">Frameworks & Libraries</div>
-            <div class="info-value" id="tech-frameworks">-</div>
-          </div>
-
-          <div class="info-item info-item-full">
-            <div class="info-label">Analytics & Tools</div>
-            <div class="info-value" id="tech-analytics">-</div>
-          </div>
-
-          <div class="info-item info-item-full">
-            <div class="info-label">Fonts</div>
-            <div class="info-value" id="tech-fonts">-</div>
-          </div>
-        </div>
-      </div>
-    </div>
-  </main>
-
-  <!-- Accessibility Tab -->
-  <main class="tab-content" id="a11y-tab" role="tabpanel" aria-labelledby="a11y-tab-btn">
-    <div class="tab-loading" id="a11y-loading" style="display: none;">
-      <div class="spinner"></div>
-      <span>Loading Accessibility Audit...</span>
-    </div>
-    <div class="server-info-container">
-      <div class="server-info-section">
-        <h2>Accessibility Audit</h2>
-
-        <!-- A11y Score -->
-        <div class="seo-score-container">
-          <div class="seo-score-wrapper">
-            <div class="seo-score-circle">
-              <svg viewBox="0 0 100 100">
-                <circle class="seo-score-bg" cx="50" cy="50" r="45"></circle>
-                <circle class="seo-score-fill" cx="50" cy="50" r="45" id="a11y-score-circle"></circle>
-              </svg>
-              <div class="seo-score-text" id="a11y-score-text">-</div>
-            </div>
-            <div class="seo-score-label">A11y Score</div>
-          </div>
-        </div>
-
-        <div style="text-align: center; margin-bottom: 1rem; font-weight: 500; color: var(--color-text-muted);">
-          Estimated Level: <span id="a11y-level" style="color: var(--color-text);">-</span>
-        </div>
-
-        <!-- A11y Fix Suggestions -->
-        <div class="fix-suggestions" id="a11y-fix-suggestions" style="display: none;">
-          <h3>Fix Suggestions</h3>
-          <ul id="a11y-fix-list"></ul>
-        </div>
-
-        <!-- Issues List -->
-        <div class="seo-issues" id="a11y-issues-container" style="display: none;">
-          <h3>Issues Found</h3>
-          <ul id="a11y-issues-list"></ul>
-        </div>
-
-        <!-- Good Practices -->
-        <div class="seo-issues" id="a11y-good-container"
-          style="display: none; background-color: #135b2821; border-left-color: var(--color-good);">
-          <h3 style="color: var(--color-good-text);">Good Practices</h3>
-          <ul id="a11y-good-list"></ul>
-        </div>
-
-        <!-- Stats -->
-        <h3>Elements Scanned</h3>
-        <div class="info-grid">
-          <div class="info-item">
-            <div class="info-label">Images</div>
-            <div class="info-value" id="a11y-stats-images">-</div>
-          </div>
-          <div class="info-item">
-            <div class="info-label">Links</div>
-            <div class="info-value" id="a11y-stats-links">-</div>
-          </div>
-          <div class="info-item">
-            <div class="info-label">Buttons</div>
-            <div class="info-value" id="a11y-stats-buttons">-</div>
-          </div>
-          <div class="info-item">
-            <div class="info-label">Inputs</div>
-            <div class="info-value" id="a11y-stats-inputs">-</div>
-          </div>
-        </div>
-      </div>
-    </div>
-  </main>
-
-
 
   <footer class="global-footer">
     <div class="footer-left">
-      <span id="timestamp"></span>
+      <span class="num" id="timestamp"></span>
       <div class="footer-social">
-        <a href="https://vantag.dev/" target="_blank" rel="noopener noreferrer" class="social-icon" title="Vantag" aria-label="Vantag">
-          <img style="width: 15px;" src="/icons/web.svg" alt="VANTAG.dev">
+        <a href="https://vantag.dev/" target="_blank" rel="noopener noreferrer" class="social-icon" aria-label="Vantag website">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="6.25" stroke="currentColor" stroke-width="1.3"/><path d="M1.75 8H14.25M8 1.75C9.7 3.5 10.5 5.6 10.5 8S9.7 12.5 8 14.25C6.3 12.5 5.5 10.4 5.5 8S6.3 3.5 8 1.75Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>
         </a>
-        <a href="https://x.com/VANTAGdev" target="_blank" rel="noopener noreferrer" class="social-icon" title="X (Twitter)" aria-label="X (Twitter)">
-          <img style="width: 15px;" src="/icons/x.svg" alt="X (Twitter)">
+        <a href="https://www.youtube.com/@vantagdev" target="_blank" rel="noopener noreferrer" class="social-icon" aria-label="Vantag on YouTube">
+          <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M15.3 4.3a1.9 1.9 0 0 0-1.35-1.36C12.76 2.6 8 2.6 8 2.6s-4.76 0-5.95.34A1.9 1.9 0 0 0 .7 4.3C.4 5.5.4 8 .4 8s0 2.5.3 3.7c.18.66.7 1.18 1.35 1.36 1.19.34 5.95.34 5.95.34s4.76 0 5.95-.34a1.9 1.9 0 0 0 1.35-1.36c.3-1.2.3-3.7.3-3.7s0-2.5-.3-3.7ZM6.5 10.3V5.7L10.5 8l-4 2.3Z"/></svg>
         </a>
-        <a href="https://github.com/vantagdev" target="_blank" rel="noopener noreferrer" class="social-icon" title="GitHub" aria-label="GitHub">
-          <img style="width: 15px;" src="/icons/github.svg" alt="github">
+        <a href="https://github.com/vantagdev" target="_blank" rel="noopener noreferrer" class="social-icon" aria-label="Vantag on GitHub">
+          <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 .2a8 8 0 0 0-2.53 15.59c.4.07.55-.17.55-.38v-1.35c-2.23.49-2.7-1.07-2.7-1.07-.36-.93-.89-1.17-.89-1.17-.72-.5.06-.49.06-.49.8.06 1.23.83 1.23.83.71 1.22 1.87.87 2.33.66.07-.52.28-.87.5-1.07-1.78-.2-3.65-.89-3.65-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.6 7.6 0 0 1 4 0c1.53-1.03 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.28.82 2.15 0 3.07-1.87 3.75-3.66 3.95.29.25.54.73.54 1.48v2.19c0 .21.15.46.55.38A8 8 0 0 0 8 .2Z"/></svg>
         </a>
       </div>
     </div>
-    <div class="footer-right">
-      <a href="#" id="open-options">Options</a>
-    </div>
+    <button type="button" class="link-button" id="open-options">Options</button>
   </footer>
 
   <script type="module" src="popup.js"></script>
+  <script type="module" src="account-strip.js"></script>
 </body>
 
 </html>

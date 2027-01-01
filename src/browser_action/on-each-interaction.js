@@ -11,7 +11,10 @@
  limitations under the License.
 */
 
-import {INPThresholds} from './web-vitals.js';
+// A plain script, run in the content script's world after web-vitals.content.js.
+(() => {
+if (globalThis.onEachInteraction) return;
+const {INPThresholds} = globalThis.webVitals;
 
 function getName(el) {
   return el.nodeName.toLowerCase();
@@ -20,12 +23,11 @@ function getName(el) {
 /**
  * @param {Function} callback
  */
-export function onEachInteraction(callback) {
+globalThis.onEachInteraction = function onEachInteraction(callback) {
   const valueToRating = (score) => score <= INPThresholds[0] ? 'good' : score <= INPThresholds[1] ? 'needs-improvement' : 'poor';
 
   const eventObserver = new PerformanceObserver((list) => {
     const entries = list.getEntries();
-    const interactions = {};
 
     const getSelector = (node, maxLen) => {
       let sel = '';
@@ -53,11 +55,8 @@ export function onEachInteraction(callback) {
       return sel;
     };
 
-    // Filter all events to those with interactionids
-    for (const entry of entries.filter((entry) => entry.interactionId)) {
-      interactions[entry.interactionId] = interactions[entry.interactionId] || [];
-      interactions[entry.interactionId].push(entry);
-    }
+    // Group the events that belong to an interaction by interactionId.
+    const interactions = Object.groupBy(entries.filter((entry) => entry.interactionId), (entry) => entry.interactionId);
 
     // Will report as a single interaction even if parts are in separate frames.
     // Consider splitting by animation frame.
@@ -121,4 +120,5 @@ export function onEachInteraction(callback) {
     type: 'long-animation-frame',
     buffered: true,
   });
-}
+};
+})();

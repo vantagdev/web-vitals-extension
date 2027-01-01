@@ -7,7 +7,9 @@ export class CrUX {
 
   static load(pageUrl, formFactor) {
     const urlHelper = new URL(pageUrl);
-    const url = urlHelper.href;
+    // CrUX keys pages by origin and path. The query string and fragment are dropped:
+    // they can carry tokens or search terms that have no business leaving the browser.
+    const url = urlHelper.origin + urlHelper.pathname;
     const origin = urlHelper.origin;
 
     return CrUX.query({url, formFactor}).catch(_e =>{

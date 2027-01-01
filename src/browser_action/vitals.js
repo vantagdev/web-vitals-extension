@@ -12,13 +12,21 @@
 */
 
 (async () => {
-  const src = chrome.runtime.getURL('src/browser_action/web-vitals.js');
-  const webVitals = await import(src);
-  const { onEachInteraction } = await import(chrome.runtime.getURL('src/browser_action/on-each-interaction.js'));
+  // Both are injected before this file, into this script's own world: nothing of the
+  // extension is reachable from the page.
+  const webVitals = globalThis.webVitals;
+  const onEachInteraction = globalThis.onEachInteraction;
   let overlayClosedForSession = false;
   let latestCLS = {};
-  let enableLogging = localStorage.getItem('web-vitals-extension-debug')==='TRUE';
-  let enableUserTiming = localStorage.getItem('web-vitals-extension-user-timing')==='TRUE';
+  // Options come from the extension's own storage (read in drawOverlay), never from the page.
+  let enableLogging = false;
+  let enableUserTiming = false;
+  // Earlier versions left these in the page's localStorage, where the page could read and write them.
+  try {
+    ['web-vitals-extension-metrics', 'web-vitals-extension-debug', 'web-vitals-extension-user-timing'].forEach(key => localStorage.removeItem(key));
+  } catch (_e) {
+    // Storage blocked on this page: nothing to clean.
+  }
   let tabLoadedInBackground;
 
   const COLOR_GOOD = '#0CCE6A';
@@ -39,12 +47,23 @@
   // Registry for badge metrics
   const badgeMetrics = initializeMetrics();
 
+  // When the extension is reloaded or updated, the copy of this script already running in
+  // open tabs loses its connection: every chrome.* call then throws "Extension context
+  // invalidated". Checked before each call so an old tab goes quiet instead of erroring.
+  const extensionAlive = () => {
+    try {
+      return !!chrome.runtime?.id;
+    } catch (_e) {
+      return false;
+    }
+  };
+
   // Set up extension message port with the service worker
   let port = chrome.runtime.connect();
 
   // Re-establish the port connection on bfcache restore
   window.addEventListener('pageshow', (event) => {
-    if (event.persisted) {
+    if (event.persisted && extensionAlive()) {
       // The page is restored from BFCache, set up a new connection.
       port = chrome.runtime.connect();
     }
@@ -73,13 +92,11 @@
   });
 
   function initializeMetrics() {
-    let metricsState = localStorage.getItem('web-vitals-extension-metrics');
-    if (metricsState) {
-      metricsState = JSON.parse(metricsState);
-
-      if (metricsState.navigationStart === performance.timeOrigin) {
-        return metricsState;
-      }
+    // Kept in this script's own world, which the page cannot touch. It survives the script
+    // being injected again into the same document.
+    const metricsState = globalThis.__webVitalsExtensionMetrics;
+    if (metricsState && metricsState.navigationStart === performance.timeOrigin) {
+      return metricsState;
     }
 
     // Create a fresh state.
@@ -135,13 +152,54 @@
      * @param {Object} metrics
      * @param {Number} tabId
      */
+  /**
+   * The overlay's container. It lives in a closed shadow tree with its own styles, which
+   * the worker hands over: the page sees one empty element and none of the extension's rules.
+   * @return {Promise<Element|null>}
+   */
+  function overlayBox() {
+    const state = globalThis.__webVitalsExtensionOverlay ||= {};
+    if (state.host?.isConnected) return Promise.resolve(state.box);
+    state.ready ||= (async () => {
+      const answer = await chrome.runtime.sendMessage({ type: 'OVERLAY_CSS' });
+      const host = document.createElement('div');
+      const root = host.attachShadow({ mode: 'closed' });
+      try {
+        const sheet = new CSSStyleSheet();
+        sheet.replaceSync(answer?.css || '');
+        root.adoptedStyleSheets = [sheet];
+      } catch (_e) {
+        const style = document.createElement('style');
+        style.textContent = answer?.css || '';
+        root.appendChild(style);
+      }
+      const box = document.createElement('div');
+      box.id = 'web-vitals-extension-overlay';
+      box.classList.add('web-vitals-chrome-extension');
+      const overlayClose = document.createElement('button');
+      overlayClose.innerText = 'Close';
+      overlayClose.id = 'web-vitals-close';
+      overlayClose.className = 'lh-overlay-close';
+      overlayClose.addEventListener('click', () => {
+        host.remove();
+        overlayClosedForSession = true;
+      });
+      root.append(box, overlayClose);
+      document.body.appendChild(host);
+      state.host = host;
+      state.box = box;
+      return box;
+    })().catch(() => null).finally(() => { state.ready = null; });
+    return state.ready;
+  }
+
   function drawOverlay(metrics) {
 
-    localStorage.setItem('web-vitals-extension-metrics', JSON.stringify(metrics));
+    globalThis.__webVitalsExtensionMetrics = metrics;
 
     // Check for preferences set in options
     // Verify chrome.storage is available (Manifest V3 compatibility)
-    if (!chrome?.storage?.sync) {
+    if (!extensionAlive() || !chrome?.storage?.sync) {
       return;
     }
 
@@ -153,43 +211,19 @@
       enableOverlay, debug, userTiming
     }) => {
       if (enableOverlay === true && overlayClosedForSession === false) {
-        let overlayElement = document.getElementById('web-vitals-extension-overlay');
-        if (overlayElement === null) {
-          // Overlay
-          overlayElement = document.createElement('div');
-          overlayElement.id = 'web-vitals-extension-overlay';
-          overlayElement.classList.add('web-vitals-chrome-extension');
-          document.body.appendChild(overlayElement);
-
-          // Overlay close button
-          const overlayClose = document.createElement('button');
-          overlayClose.innerText = 'Close';
-          overlayClose.id = 'web-vitals-close';
-          overlayClose.className = 'lh-overlay-close';
-          overlayClose.addEventListener('click', () => {
-            overlayElement.remove();
-            overlayClose.remove();
-            overlayClosedForSession = true;
-          });
-
-          document.body.appendChild(overlayClose);
-        }
-
-        overlayElement.innerHTML = buildOverlayTemplate(metrics);
+        overlayBox().then((overlayElement) => {
+          if (overlayElement && !overlayClosedForSession) overlayElement.innerHTML = buildOverlayTemplate(metrics);
+        });
       }
 
       if (debug) {
-        localStorage.setItem('web-vitals-extension-debug', 'TRUE');
         enableLogging = true;
       } else {
-        localStorage.removeItem('web-vitals-extension-debug');
         enableLogging = false;
       }
       if (userTiming) {
-        localStorage.setItem('web-vitals-extension-user-timing', 'TRUE');
         enableUserTiming = true;
       } else {
-        localStorage.removeItem('web-vitals-extension-user-timing');
         enableUserTiming = false;
       }
     });
@@ -241,7 +275,7 @@
     if (tabLoadedInBackground === undefined) {
       const key = response.tabId.toString();
       // Verify chrome.storage is available (Manifest V3 compatibility)
-      if (chrome?.storage?.local) {
+      if (extensionAlive() && chrome?.storage?.local) {
         chrome.storage.local.get(key, result => {
           tabLoadedInBackground = result[key];
         });

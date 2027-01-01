@@ -19,10 +19,77 @@ import { DNSInfo } from './dns-info.js';
 import { SEOInfo } from './seo-info.js';
 import { TechInfo } from './tech-info.js';
 import { A11yInfo } from './a11y-info.js';
+import { initScheme, toggleScheme } from '../shared/theme.js';
+
+// Small DOM helpers: build nodes with textContent so page data is never parsed as HTML.
+function createElement(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function fillList(list, items) {
+  list.replaceChildren(...items.map(text => createElement('li', '', text)));
+}
+
+// Loading state for a lazily loaded tab: the status row plus skeleton bars.
+function setBusy(tab, busy) {
+  const loading = document.getElementById(`${tab}-loading`);
+  if (loading) loading.hidden = !busy;
+
+  const stack = document.querySelector(`#${tab}-tab .panel-stack`);
+  if (!stack) return;
+  if (busy) {
+    stack.setAttribute('aria-busy', 'true');
+  } else {
+    stack.removeAttribute('aria-busy');
+  }
+}
+
+// Renders a list as chips; the hidden commas keep innerText (export) and screen readers readable.
+function fillChips(element, list) {
+  if (!list || list.length === 0) {
+    element.textContent = 'None detected';
+    return;
+  }
+  const nodes = [];
+  list.forEach((item, i) => {
+    if (i > 0) nodes.push(createElement('span', 'visually-hidden', ', '));
+    nodes.push(createElement('span', 'chip', item));
+  });
+  element.replaceChildren(...nodes);
+}
+
+// Fills a checklist: [{ label, value, state, meta, wide }], state being pass, warn, fail or info.
+function renderChecks(container, rows) {
+  container.replaceChildren(...rows.map(row => {
+    const item = createElement('div', `check${row.wide ? ' check-wide' : ''}`);
+    item.dataset.state = row.state || 'info';
+    const value = createElement('dd', 'info-value', row.value);
+    if (row.meta) value.append(' ', createElement('span', 'check-meta', row.meta));
+    value.title = row.meta ? `${row.value} ${row.meta}` : String(row.value ?? '');
+    item.append(createElement('dt', '', row.label), value);
+    return item;
+  }));
+}
+
+function formatBytes(bytes) {
+  if (!bytes) return '';
+  return bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
+// Width of a string as a search result would set it, to tell truncation by pixels rather than characters.
+function textWidth(text, font) {
+  const context = textWidth.canvas ||= document.createElement('canvas').getContext('2d');
+  context.font = font;
+  return Math.round(context.measureText(text).width);
+}
 
 class Popup {
 
   static ACTIVE_TAB_STORAGE_KEY = 'webVitalsActiveTab';
+  static SEO_SUBTAB_STORAGE_KEY = 'webVitalsSeoSubtab';
 
   constructor({ metrics, background, options, url, error }) {
     const { timestamp, ..._metrics } = metrics || {};
@@ -36,6 +103,8 @@ class Popup {
     this.options = options || {};
     this.metrics = {};
     this.url = url || '';
+    // The running or finished load of each tab, so the export can wait for it.
+    this.pending = {};
 
     this.init();
 
@@ -45,8 +114,8 @@ class Popup {
   }
 
   init() {
-    this.initViewportMode();
     this.initTheme();
+    this.initViewMode();
     this.initLiveUpdates();
     this.initSidePanel();
     this.initTabs();
@@ -59,29 +128,27 @@ class Popup {
     this.initFooterLinks();
   }
 
-  initViewportMode() {
-    // Detect sidepanel by viewport width (sidepanel ~360px, popup ~760px).
-    if (window.innerWidth < 500) {
-      document.documentElement.classList.add('sidepanel-mode');
-    }
+  initTheme() {
+    // Follows the system scheme unless the user pinned one (shared with the options page).
+    initScheme();
+    document.getElementById('theme-toggle')?.addEventListener('click', () => toggleScheme());
   }
 
-  initTheme() {
-    const htmlElement = document.documentElement;
-    const themeToggle = document.getElementById('theme-toggle');
+  // theme-init.js already reads ?view= from the URL. This covers a window opened
+  // without it (a stale side panel path, or the page in a tab): anything that is
+  // not the toolbar popup lays out fluid.
+  initViewMode() {
+    const root = document.documentElement;
+    if (root.classList.contains('is-panel') || root.classList.contains('is-popup')) return;
 
-    // Load saved theme preference
-    chrome.storage.sync.get({ darkMode: false }, ({ darkMode }) => {
-      if (darkMode) {
-        htmlElement.classList.add('dark-mode');
-      }
-    });
-
-    // Toggle theme
-    themeToggle.addEventListener('click', () => {
-      const isDarkMode = htmlElement.classList.toggle('dark-mode');
-      chrome.storage.sync.set({ darkMode: isDarkMode });
-    });
+    let isPopup = window.innerWidth >= 500;
+    try {
+      const popups = chrome.extension?.getViews?.({ type: 'popup' });
+      if (popups) isPopup = popups.includes(window);
+    } catch (_e) {
+      // Keep the width-based answer.
+    }
+    root.classList.add(isPopup ? 'is-popup' : 'is-panel');
   }
 
   initSidePanel() {
@@ -92,7 +159,7 @@ class Popup {
 
     if (!chrome.sidePanel || !chrome.sidePanel.open) {
       sidePanelButton.disabled = true;
-      sidePanelButton.title = 'Side Panel requiere Chrome 114 o superior';
+      sidePanelButton.title = 'The side panel needs Chrome 114 or later';
       return;
     }
 
@@ -115,31 +182,29 @@ class Popup {
     });
   }
 
+  // The side panel stays open while the user browses, so it follows the tab shown in its
+  // own window. The popup closes on any tab change and needs none of this.
   initLiveUpdates() {
-    if (!chrome.tabs?.onActivated || !chrome.tabs?.onUpdated) {
-      return;
-    }
+    if (!document.documentElement.classList.contains('is-panel')) return;
+    if (!chrome.tabs?.onActivated || !chrome.tabs?.onUpdated) return;
+
+    let ownWindowId = null;
+    chrome.windows?.getCurrent?.().then(current => { ownWindowId = current.id; }).catch(() => {});
+    const inOwnWindow = (windowId) => ownWindowId === null || windowId === ownWindowId;
 
     let refreshTimeout = null;
     const scheduleRefresh = () => {
       clearTimeout(refreshTimeout);
-      refreshTimeout = setTimeout(() => {
-        window.location.reload();
-      }, 250);
+      refreshTimeout = setTimeout(() => window.location.reload(), 250);
     };
 
-    chrome.tabs.onActivated.addListener(() => {
-      scheduleRefresh();
+    chrome.tabs.onActivated.addListener(({ windowId }) => {
+      if (inOwnWindow(windowId)) scheduleRefresh();
     });
 
     chrome.tabs.onUpdated.addListener((_tabId, changeInfo, tab) => {
-      if (!tab?.active) {
-        return;
-      }
-
-      if (changeInfo.status === 'complete' || !!changeInfo.url) {
-        scheduleRefresh();
-      }
+      if (!tab?.active || !inOwnWindow(tab.windowId)) return;
+      if (changeInfo.status === 'complete' || changeInfo.url) scheduleRefresh();
     });
   }
 
@@ -155,14 +220,76 @@ class Popup {
       });
     });
 
+    // Arrow keys move focus along the tab strip; Enter or Space selects
+    // (selection by activation, because each tab fetches its data on demand).
+    this.initTabKeys(document.querySelector('.tab-navigation'));
+
+    // localStorage, not sessionStorage: the popup is a new session every time it
+    // opens, and it should come back on the tab the user left.
     let savedTab = 'vitals';
     try {
-      savedTab = sessionStorage.getItem(Popup.ACTIVE_TAB_STORAGE_KEY) || 'vitals';
+      savedTab = localStorage.getItem(Popup.ACTIVE_TAB_STORAGE_KEY) || 'vitals';
     } catch (_e) {
-      // Keep default tab when sessionStorage is unavailable.
+      // Keep the default tab when storage is unavailable.
     }
 
     this.activateTab(savedTab, tabButtons, tabContents);
+    this.initSubtabs();
+    this.initSeoTools();
+  }
+
+  // Roving tabindex for a tablist: arrows, Home and End move focus between its tabs.
+  initTabKeys(tabList) {
+    tabList?.addEventListener('keydown', (event) => {
+      const tabs = Array.from(tabList.querySelectorAll('[role="tab"]'));
+      const current = tabs.indexOf(document.activeElement);
+      if (current === -1) return;
+
+      let next = null;
+      if (event.key === 'ArrowRight') next = (current + 1) % tabs.length;
+      if (event.key === 'ArrowLeft') next = (current - 1 + tabs.length) % tabs.length;
+      if (event.key === 'Home') next = 0;
+      if (event.key === 'End') next = tabs.length - 1;
+      if (next === null) return;
+
+      event.preventDefault();
+      tabs.forEach((tab, i) => { tab.tabIndex = i === next ? 0 : -1; });
+      tabs[next].focus();
+      tabs[next].scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    });
+  }
+
+  // The SEO tab is split into sections; the one in view is remembered like the main tab.
+  initSubtabs() {
+    const tabList = document.querySelector('.subtabs');
+    if (!tabList) return;
+    const buttons = Array.from(tabList.querySelectorAll('.subtab'));
+
+    const activate = (name) => {
+      const target = buttons.find(button => button.dataset.subtab === name) || buttons[0];
+      buttons.forEach(button => {
+        const selected = button === target;
+        button.setAttribute('aria-selected', String(selected));
+        button.tabIndex = selected ? 0 : -1;
+        document.getElementById(`seo-sub-${button.dataset.subtab}`).hidden = !selected;
+      });
+      try {
+        localStorage.setItem(Popup.SEO_SUBTAB_STORAGE_KEY, target.dataset.subtab);
+      } catch (_e) {
+        // Ignore persistence failures.
+      }
+    };
+
+    buttons.forEach(button => button.addEventListener('click', () => activate(button.dataset.subtab)));
+    this.initTabKeys(tabList);
+
+    let saved = 'overview';
+    try {
+      saved = localStorage.getItem(Popup.SEO_SUBTAB_STORAGE_KEY) || 'overview';
+    } catch (_e) {
+      // Keep the default section.
+    }
+    activate(saved);
   }
 
   activateTab(targetTab, tabButtons, tabContents) {
@@ -179,93 +306,118 @@ class Popup {
 
     // Remove active class from all buttons and contents.
     tabButtons.forEach(btn => {
-      btn.classList.remove('active');
-      btn.setAttribute('aria-selected', 'false');
+      const selected = btn === targetButton;
+      btn.classList.toggle('active', selected);
+      btn.setAttribute('aria-selected', String(selected));
+      btn.tabIndex = selected ? 0 : -1;
     });
-    tabContents.forEach(content => content.classList.remove('active'));
+    tabContents.forEach(content => {
+      const selected = content === targetContent;
+      content.classList.toggle('active', selected);
+      content.hidden = !selected;
+    });
 
-    // Activate the selected tab and persist user selection across reloads.
-    targetButton.classList.add('active');
-    targetButton.setAttribute('aria-selected', 'true');
-    targetContent.classList.add('active');
+    // Persist user selection across reloads.
     try {
-      sessionStorage.setItem(Popup.ACTIVE_TAB_STORAGE_KEY, targetTab);
+      localStorage.setItem(Popup.ACTIVE_TAB_STORAGE_KEY, targetTab);
     } catch (_e) {
       // Ignore persistence failures.
     }
 
     // Load server info if server tab is clicked.
     if (targetTab === 'server' && !this.serverInfoLoaded) {
-      this.loadServerInfo();
+      this.pending.server = this.loadServerInfo();
     }
 
     // Load DNS info if DNS tab is clicked.
     if (targetTab === 'dns' && !this.dnsInfoLoaded) {
-      this.loadDNSInfo();
+      this.pending.dns = this.loadDNSInfo();
     }
 
     // Load SEO info if SEO tab is clicked.
     if (targetTab === 'seo' && !this.seoInfoLoaded) {
-      this.loadSEOInfo();
+      this.pending.seo = this.loadSEOInfo();
     }
 
     // Load Tech info if Tech tab is clicked.
     if (targetTab === 'tech' && !this.techInfoLoaded) {
-      this.loadTechInfo();
+      this.pending.tech = this.loadTechInfo();
     }
 
     // Load A11y info if A11y tab is clicked.
     if (targetTab === 'a11y' && !this.a11yInfoLoaded) {
-      this.loadA11yInfo();
+      this.pending.a11y = this.loadA11yInfo();
     }
   }
 
   async loadServerInfo() {
-    const loadingEl = document.getElementById('server-loading');
-    if (loadingEl) loadingEl.style.display = 'flex';
+    setBusy('server', true);
     this.serverInfoLoaded = true;
+    const note = document.getElementById('server-note');
 
     try {
-      const serverInfo = await ServerInfo.load(this.url);
+      const serverInfo = await this.cached('server', () => ServerInfo.load(this.url), info => !info.note);
+      this.serverInfo = serverInfo;
 
-      // Update all server info fields
       document.getElementById('server-ip').innerText = serverInfo.ip;
       document.getElementById('server-hostname').innerText = serverInfo.hostname;
       document.getElementById('server-location').innerText = serverInfo.location;
-      document.getElementById('server-country').innerText = `${serverInfo.country} (${serverInfo.countryCode})`;
+      document.getElementById('server-country').innerText = serverInfo.countryCode
+        ? `${serverInfo.country} (${serverInfo.countryCode})`
+        : serverInfo.country;
       document.getElementById('server-region').innerText = serverInfo.region;
       document.getElementById('server-timezone').innerText = serverInfo.timezone;
       document.getElementById('server-isp').innerText = serverInfo.isp;
       document.getElementById('server-org').innerText = serverInfo.org;
       document.getElementById('server-asn').innerText = serverInfo.asn;
+      document.getElementById('server-meta').innerText = [
+        serverInfo.ipSource === 'connection' ? 'IP of this connection' : 'IP from DNS',
+        serverInfo.geoSource && `location by ${serverInfo.geoSource}`,
+      ].filter(Boolean).join(', ');
+
+      note.innerText = serverInfo.note || '';
+      note.hidden = !serverInfo.note;
+
+      // Delivery and security come from the response headers of this page load.
+      const delivery = serverInfo.delivery;
+      document.getElementById('server-delivery-meta').innerText = serverInfo.headersNote;
+      renderChecks(document.getElementById('server-delivery'), delivery ? [
+        { label: 'HTTP status', value: delivery.status, state: delivery.status < 300 ? 'pass' : delivery.status < 400 ? 'warn' : 'fail' },
+        { label: 'Server', value: delivery.server, meta: delivery.poweredBy },
+        { label: 'Compression', value: delivery.compression, state: delivery.compressed ? 'pass' : 'warn' },
+        { label: 'HTTP/3', value: delivery.http3 ? 'Offered' : 'Not offered', state: delivery.http3 ? 'pass' : 'info' },
+        { label: 'Caching', value: delivery.cacheSummary, wide: true },
+        { label: 'CDN cache', value: delivery.cdnCache || 'No CDN cache header' },
+        { label: 'Content type', value: delivery.contentType },
+      ] : []);
+
+      const security = serverInfo.security;
+      document.getElementById('server-security-meta').innerText = security
+        ? `${security.passed} of ${security.checks.length} in place`
+        : '';
+      renderChecks(document.getElementById('server-security'), security ? security.checks : []);
+      document.getElementById('server-delivery').closest('.panel').hidden = !delivery && !serverInfo.headersNote;
+      document.getElementById('server-security').closest('.panel').hidden = !security;
 
     } catch (e) {
       const errorMessage = e.message || 'Unable to load server information';
       console.error('Server info error:', errorMessage);
 
-      // Set all fields to error state
-      const errorFields = ['server-ip', 'server-hostname', 'server-location', 'server-country',
-        'server-region', 'server-timezone',
-        'server-isp', 'server-org', 'server-asn'];
-      errorFields.forEach(id => {
-        const element = document.getElementById(id);
-        if (element) {
-          element.innerText = 'Error';
-          element.style.color = 'var(--color-poor-text)';
-        }
-      });
+      // One message that says what failed, instead of an error in every cell.
+      note.innerText = `${errorMessage}. Switch tabs and come back to try again.`;
+      note.hidden = false;
+      this.serverInfoLoaded = false;
     } finally {
-      if (loadingEl) loadingEl.style.display = 'none';
+      setBusy('server', false);
     }
   }
 
   async loadDNSInfo() {
-    const loadingEl = document.getElementById('dns-loading');
-    if (loadingEl) loadingEl.style.display = 'flex';
+    setBusy('dns', true);
     this.dnsInfoLoaded = true;
 
     try {
-      const dnsInfo = await DNSInfo.load(this.url);
+      const dnsInfo = await this.cached('dns', () => DNSInfo.load(this.url), info => !(info.failedRecordTypes || []).length);
 
       // Update DNS info fields
       document.getElementById('dns-domain').innerText = dnsInfo.domain;
@@ -277,299 +429,518 @@ class Popup {
       document.getElementById('dns-txt').innerText = dnsInfo.txt;
       document.getElementById('dns-soa').innerText = dnsInfo.soa;
 
+      // MX, NS, TXT and SOA belong to the registrable domain, which a subdomain page does not show by itself.
+      document.getElementById('dns-meta').innerText = dnsInfo.rootDomain && dnsInfo.rootDomain !== dnsInfo.domain
+        ? `MX, NS, TXT and SOA are those of ${dnsInfo.rootDomain}`
+        : '';
+      const failed = dnsInfo.failedRecordTypes || [];
+      const dnsNote = document.getElementById('dns-note');
+      dnsNote.innerText = failed.length ? `These lookups failed and are not the same as "no record": ${failed.join(', ')}.` : '';
+      dnsNote.hidden = failed.length === 0;
+
       // Render discovered subdomains
       const subdomainsContainer = document.getElementById('dns-subdomains-container');
       const subdomainsGrid = document.getElementById('dns-subdomains-grid');
       if (dnsInfo.subdomains && dnsInfo.subdomains.length > 0) {
-        subdomainsGrid.innerHTML = '';
-        dnsInfo.subdomains.forEach(sub => {
-          const item = document.createElement('div');
-          item.className = 'info-item';
-          item.innerHTML = `
-            <div class="info-label">${sub.subdomain}</div>
-            <div class="info-value">${sub.type}: ${sub.value}</div>
-          `;
-          subdomainsGrid.appendChild(item);
-        });
-        subdomainsContainer.style.display = 'block';
+        subdomainsGrid.replaceChildren(...dnsInfo.subdomains.map(sub => {
+          const item = createElement('div', 'info-item');
+          item.append(
+            createElement('dt', 'info-label', sub.subdomain),
+            createElement('dd', 'info-value mono', `${sub.type}: ${sub.value}`)
+          );
+          return item;
+        }));
+        subdomainsContainer.hidden = false;
       } else {
-        subdomainsContainer.style.display = 'none';
+        subdomainsContainer.hidden = true;
       }
 
     } catch (e) {
       const errorMessage = e.message || 'Unable to load DNS information';
       console.error('DNS info error:', errorMessage);
 
-      // Set all fields to error state
-      const errorFields = ['dns-domain', 'dns-a-record', 'dns-aaaa-record', 'dns-cname',
-        'dns-mx', 'dns-ns', 'dns-txt', 'dns-soa'];
-      errorFields.forEach(id => {
-        const element = document.getElementById(id);
-        if (element) {
-          element.innerText = 'Error';
-          element.style.color = 'var(--color-poor-text)';
-        }
-      });
+      const dnsNote = document.getElementById('dns-note');
+      dnsNote.innerText = `${errorMessage}. Switch tabs and come back to try again.`;
+      dnsNote.hidden = false;
+      this.dnsInfoLoaded = false;
 
       const subdomainsContainer = document.getElementById('dns-subdomains-container');
-      if (subdomainsContainer) subdomainsContainer.style.display = 'none';
+      if (subdomainsContainer) subdomainsContainer.hidden = true;
     } finally {
-      if (loadingEl) loadingEl.style.display = 'none';
+      setBusy('dns', false);
     }
   }
 
   async loadSEOInfo() {
-    const loadingEl = document.getElementById('seo-loading');
-    if (loadingEl) loadingEl.style.display = 'flex';
+    setBusy('seo', true);
     this.seoInfoLoaded = true;
+    const errorNote = document.getElementById('seo-error');
+    errorNote.hidden = true;
 
     try {
-      const startTime = performance.now();
-      const seoInfo = await SEOInfo.load(this.url, this._metrics);
-      const loadTime = Math.round(performance.now() - startTime);
+      const seo = await this.cached('seo', () => SEOInfo.load(this.url, this._metrics));
+      this.seoInfo = seo;
+      const setText = (id, value) => { document.getElementById(id).innerText = value; };
 
-      // Extract numeric scores
-      const daMatch = seoInfo.domainAuthority.match(/(\d+)/);
-      const daScore = daMatch ? parseInt(daMatch[1]) : 0;
+      // ---- Overview ----
+      this.updateSEOScore(seo.seoScore);
+      const badge = document.getElementById('seo-indexability-status');
+      badge.innerText = seo.indexability.status;
+      badge.className = `indexability-badge ${seo.indexability.indexable ? 'indexable' : 'blocked'}`;
+      const fails = seo.issues.filter(issue => issue.level === 'fail').length;
+      setText('seo-verdict', seo.issues.length === 0
+        ? 'No issues found'
+        : `${seo.issues.length} ${seo.issues.length === 1 ? 'thing' : 'things'} to fix${fails ? `, ${fails} of them serious` : ''}`);
 
-      const drMatch = seoInfo.domainRating.match(/(\d+)/);
-      const drScore = drMatch ? parseInt(drMatch[1]) : 0;
+      setText('seo-word-count', seo.wordCount.toLocaleString());
+      setText('seo-h1-count', seo.h1Count);
+      document.getElementById('seo-h1-count').style.color = seo.h1Count === 1 ? '' : 'var(--color-needs-improvement-text)';
+      setText('seo-h2-count', seo.h2Count);
+      setText('seo-sum-images', seo.images.total);
+      setText('seo-sum-internal', seo.links.internal);
+      setText('seo-sum-external', seo.links.external);
 
-      // Update circles in order: DA, DR, SEO
-      this.updateCircleScore('domain-authority-circle', 'domain-authority-text', daScore, daScore >= 70 ? 'good' : daScore >= 40 ? 'needs-improvement' : 'poor');
-      this.updateCircleScore('domain-rating-circle', 'domain-rating-text', drScore, drScore >= 70 ? 'good' : drScore >= 40 ? 'needs-improvement' : 'poor');
-      this.updateSEOScore(seoInfo.seoScore);
+      document.getElementById('seo-issues-list').replaceChildren(...seo.issues.map(issue => {
+        const item = createElement('li', `issue issue-${issue.level}`);
+        item.append(createElement('span', 'issue-title', issue.title), createElement('span', 'issue-fix', issue.fix));
+        return item;
+      }));
+      document.getElementById('seo-todo').hidden = seo.issues.length === 0;
+      setText('seo-issue-count', seo.issues.length);
 
-      // Update SEO Fix Suggestions
-      const fixContainer = document.getElementById('seo-fix-suggestions');
-      const fixList = document.getElementById('seo-fix-list');
-      if (fixContainer && fixList) {
-        if (seoInfo.fixSuggestions && seoInfo.fixSuggestions.length > 0) {
-          fixList.innerHTML = '';
-          seoInfo.fixSuggestions.forEach(suggestion => {
-            const li = document.createElement('li');
-            li.textContent = suggestion;
-            fixList.appendChild(li);
-          });
-          fixContainer.style.display = 'block';
-        } else {
-          fixContainer.style.display = 'none';
-        }
+      // Search preview: breadcrumb, then title and description with their limits in characters and pixels.
+      let serpUrl = this.url;
+      try {
+        const parsed = new URL(this.url);
+        const crumbs = parsed.pathname.split('/').filter(Boolean).map(part => decodeURIComponent(part));
+        serpUrl = [parsed.hostname, ...crumbs].join(' \u203A ');
+      } catch (_e) {
+        // Keep the raw URL.
       }
+      setText('seo-serp-url', serpUrl);
+      setText('seo-title', seo.title || 'No title');
+      setText('seo-description', seo.description || 'No meta description: the search engine will pick text from the page.');
+      // Google sets desktop titles in 20px Arial within about 580px, and two lines of 14px description (about 920px).
+      const titlePx = textWidth(seo.title, '20px Arial');
+      const descriptionPx = textWidth(seo.description, '14px Arial');
+      document.getElementById('seo-title-meter').value = seo.titleLength;
+      document.getElementById('seo-description-meter').value = seo.descriptionLength;
+      setText('seo-title-length', `${seo.titleLength} characters, ${titlePx} of 580 px`);
+      setText('seo-description-length', `${seo.descriptionLength} characters, ${descriptionPx} of 920 px`);
+      const lengthState = (length, min, max, pixels, limit) =>
+        length === 0 ? 'poor' : (length >= min && length <= max && pixels <= limit ? 'good' : 'needs-improvement');
+      document.getElementById('seo-title-length').style.color =
+        `var(--color-${lengthState(seo.titleLength, 30, 60, titlePx, 580)}-text)`;
+      document.getElementById('seo-description-length').style.color =
+        `var(--color-${lengthState(seo.descriptionLength, 120, 160, descriptionPx, 920)}-text)`;
 
-      // Update SEO Issues
-      const issuesContainer = document.getElementById('seo-issues-container');
-      if (seoInfo.issues && seoInfo.issues.length > 0) {
-        const issuesList = document.getElementById('seo-issues-list');
-        issuesList.innerHTML = '';
-        seoInfo.issues.forEach(issue => {
-          const li = document.createElement('li');
-          li.textContent = issue;
-          issuesList.appendChild(li);
-        });
-        issuesContainer.style.display = 'block';
+      // ---- Indexing ----
+      const status = Number(seo.httpStatus);
+      const canonicalState = { self: 'pass', parameters: 'pass', other: 'warn', missing: 'warn', conflict: 'fail', invalid: 'fail' }[seo.canonical.status];
+      const sitemap = seo.sitemap;
+      renderChecks(document.getElementById('seo-checks'), [
+        { label: 'HTTP status', value: seo.httpStatus || 'Unknown', state: !status ? 'info' : status < 300 ? 'pass' : status < 400 ? 'warn' : 'fail',
+          meta: seo.headerSource === 'refetch' ? 'from a fresh request' : '' },
+        { label: 'Meta robots', value: seo.robotsMeta || 'Not set', state: seo.metaRobotsBlocks ? 'fail' : 'pass' },
+        { label: 'X-Robots-Tag', value: seo.xRobotsTag || (seo.headerSource === 'none' ? 'Unknown' : 'Not set'),
+          state: seo.xRobotsBlocks ? 'fail' : (seo.headerSource === 'none' ? 'info' : 'pass') },
+        { label: 'robots.txt', value: seo.robots.status, state: seo.robots.valid ? (seo.robots.googlebotBlocked ? 'fail' : 'pass') : (seo.robots.status === 'Not found' ? 'info' : 'warn'),
+          meta: seo.robots.googlebotBlocked ? 'blocks Googlebot here' : '' },
+        { label: 'Canonical', value: seo.canonical.href || 'Not set', state: canonicalState, meta: seo.canonical.note, wide: true },
+        { label: 'Sitemap', value: sitemap.unknown ? 'Could not be read' : sitemap.found ? (sitemap.isIndex ? `Index of ${sitemap.sitemapCount} ${sitemap.sitemapCount === 1 ? 'sitemap' : 'sitemaps'}` : `${sitemap.urlCount.toLocaleString()} URLs`) : 'Not found',
+          state: sitemap.found ? 'pass' : 'warn', meta: sitemap.found && !sitemap.declaredInRobots ? 'not declared in robots.txt' : sitemap.note },
+        { label: 'In sitemap', value: sitemap.inSitemap === true ? 'Yes' : sitemap.inSitemap === false ? 'No' : (sitemap.found ? 'Not found in the part scanned' : (sitemap.unknown ? 'Unknown' : 'No sitemap')),
+          state: sitemap.inSitemap === true ? 'pass' : sitemap.inSitemap === false ? 'warn' : 'info',
+          meta: sitemap.lastmod ? `last modified ${sitemap.lastmod.slice(0, 10)}` : '' },
+        { label: 'Language', value: seo.language || 'Not set', state: seo.language ? 'pass' : 'warn' },
+        { label: 'Viewport', value: seo.viewport || 'Not set', state: seo.viewport ? 'pass' : 'fail' },
+        { label: 'Charset', value: seo.charset || 'Not set', state: seo.charset ? 'pass' : 'warn' },
+        { label: 'Favicon', value: seo.hasFavicon ? 'Present' : 'Not declared', state: seo.hasFavicon ? 'pass' : 'warn' },
+      ]);
+      setText('seo-checks-meta', seo.indexability.blockers.length
+        ? seo.indexability.blockers.join(', ')
+        : seo.indexability.caveats.join(', '));
+
+      renderChecks(document.getElementById('seo-crawlers'), [
+        ...seo.robots.crawlers.map(crawler => ({
+          label: crawler.label,
+          value: crawler.allowed === null ? 'Unknown' : (crawler.allowed ? 'Allowed' : 'Blocked'),
+          state: crawler.allowed === null ? 'info' : (crawler.allowed ? 'pass' : (crawler.kind === 'Search' ? 'fail' : 'warn')),
+          meta: [crawler.kind, crawler.rule && `${crawler.rule} (group ${crawler.group})`].filter(Boolean).join(', '),
+          wide: true,
+        })),
+        { label: 'llms.txt', value: seo.llms.found ? 'Present' : 'Not found', state: seo.llms.found ? 'pass' : 'info', meta: 'optional guide for AI assistants', wide: true },
+      ]);
+      setText('seo-crawlers-meta', 'What robots.txt says for this URL');
+      const robotsNote = document.getElementById('seo-robots-note');
+      robotsNote.innerText = seo.robots.note;
+      robotsNote.hidden = !seo.robots.note;
+
+      // Source against the rendered page: what a crawler that does not run JavaScript would miss.
+      const rendering = seo.rendering;
+      const renderingNote = document.getElementById('seo-rendering-note');
+      document.getElementById('seo-rendering-table').hidden = !rendering.available;
+      if (rendering.available) {
+        document.getElementById('seo-rendering').replaceChildren(...rendering.rows.map(row => {
+          const line = createElement('tr', row.same ? '' : 'differs');
+          const heading = createElement('th', '', row.label);
+          heading.scope = 'row';
+          line.append(heading, createElement('td', '', row.raw || 'None'));
+          // Identical values are shown once across both columns, so the differences stand out.
+          if (row.raw === row.rendered) line.lastChild.colSpan = 2;
+          else line.append(createElement('td', '', row.rendered || 'None'));
+          return line;
+        }));
+        setText('seo-rendering-meta', rendering.dependsOnJs
+          ? 'JavaScript changes what a crawler sees'
+          : `${Math.round(rendering.wordShare * 100)}% of the text is in the HTML source`);
+        renderingNote.innerText = rendering.critical.length
+          ? `${rendering.critical.join(', ')} ${rendering.critical.length === 1 ? 'differs' : 'differ'} between the source and the rendered page. Crawlers that do not run JavaScript, including most AI crawlers, read the source.`
+          : (rendering.dependsOnJs ? 'Less than half of the visible text is in the HTML source: the content depends on JavaScript.' : '');
       } else {
-        // Hide issues container if no issues found
-        issuesContainer.style.display = 'none';
+        setText('seo-rendering-meta', '');
+        renderingNote.innerText = rendering.note;
       }
+      renderingNote.hidden = !renderingNote.innerText;
 
-      // Update Basic Information
-      document.getElementById('seo-title').innerText = seoInfo.title;
-      document.getElementById('seo-title-length').innerText = `${seoInfo.titleLength} characters`;
-      this.updateLengthIndicator('seo-title-length', seoInfo.titleLength, 30, 60);
-
-      document.getElementById('seo-description').innerText = seoInfo.description;
-      document.getElementById('seo-description-length').innerText = `${seoInfo.descriptionLength} characters`;
-      this.updateLengthIndicator('seo-description-length', seoInfo.descriptionLength, 120, 160);
-
-      document.getElementById('seo-canonical').innerText = seoInfo.canonical;
-      document.getElementById('seo-robots').innerText = seoInfo.robots;
-      document.getElementById('seo-language').innerText = seoInfo.language;
-      document.getElementById('seo-viewport').innerText = seoInfo.viewport;
-      document.getElementById('seo-charset').innerText = seoInfo.charset;
-
-      // Update Indexability Audit (v3.0)
-      const indexabilityStatus = document.getElementById('seo-indexability-status');
-      indexabilityStatus.innerText = seoInfo.indexability || 'Unknown';
-      indexabilityStatus.className = 'indexability-badge ' + (seoInfo.isIndexable ? 'indexable' : 'blocked');
-
-      document.getElementById('seo-meta-robots').innerText = seoInfo.robots || 'Not present';
-      document.getElementById('seo-x-robots-tag').innerText = seoInfo.xRobotsTag || 'Not present';
-      document.getElementById('seo-robots-txt-status').innerText = seoInfo.robotsTxtStatus || 'Unknown';
-      document.getElementById('seo-http-status').innerText = seoInfo.httpStatus || 'Unknown';
-
-      // Update Redirect Chain (v3.0)
-      const redirectSection = document.getElementById('seo-redirect-section');
-      const redirectChainEl = document.getElementById('seo-redirect-chain');
-      if (seoInfo.redirectChain && seoInfo.redirectChain.length > 0) {
-        redirectSection.style.display = 'block';
-        redirectChainEl.innerHTML = seoInfo.redirectChain.map(step => {
-          const statusClass = step.statusCode >= 300 && step.statusCode < 400 ? 'redirect' :
-                             step.statusCode >= 200 && step.statusCode < 300 ? 'success' : 'error';
-          return `
-            <div class="redirect-step">
-              <span class="status-code ${statusClass}">${step.statusCode}</span>
-              <span class="redirect-url">${step.from}</span>
-              <span class="redirect-arrow">→</span>
-              <span class="redirect-url">${step.to}</span>
-            </div>
-          `;
-        }).join('');
-      } else {
-        redirectSection.style.display = 'none';
-      }
-
-      // Update hreflang (v3.0)
+      // hreflang
       const hreflangSection = document.getElementById('seo-hreflang-section');
-      const hreflangGrid = document.getElementById('seo-hreflang-grid');
-      const hreflangWarning = document.getElementById('seo-hreflang-warning');
-      if (seoInfo.hreflangs && seoInfo.hreflangs.length > 0) {
-        hreflangSection.style.display = 'block';
-        hreflangGrid.innerHTML = seoInfo.hreflangs.map(hl => `
-          <div class="hreflang-tag">
-            <span class="hreflang-code">${hl.hreflang}</span>
-            <span class="hreflang-url">${hl.href}</span>
-          </div>
-        `).join('');
-        hreflangWarning.style.display = (!seoInfo.hasXDefault && seoInfo.hreflangs.length > 1) ? 'block' : 'none';
-      } else {
-        hreflangSection.style.display = 'none';
+      const hreflang = seo.hreflang;
+      hreflangSection.hidden = hreflang.entries.length === 0;
+      if (hreflang.entries.length > 0) {
+        setText('seo-hreflang-count', `${hreflang.entries.length} ${hreflang.entries.length === 1 ? 'alternate' : 'alternates'}`);
+        document.getElementById('seo-hreflang-grid').replaceChildren(...hreflang.entries.map(entry => {
+          const item = createElement('li', `hreflang-tag${entry.problems.length ? ' has-problem' : ''}`);
+          const note = entry.problems.length ? entry.problems.join(', ')
+            : (entry.isSelf ? 'This page' : (entry.returnLink ? 'Links back' : ''));
+          item.append(
+            createElement('span', 'hreflang-code', entry.hreflang),
+            createElement('span', 'hreflang-url', entry.href),
+            createElement('span', 'hreflang-note', note)
+          );
+          return item;
+        }));
+        const warnings = [
+          !hreflang.hasSelf && 'This page is not listed among its own alternates.',
+          !hreflang.hasXDefault && hreflang.entries.length > 1 && 'There is no x-default alternate.',
+        ].filter(Boolean);
+        const hreflangWarning = document.getElementById('seo-hreflang-warning');
+        hreflangWarning.innerText = warnings.join(' ');
+        hreflangWarning.hidden = warnings.length === 0;
       }
 
-      // Update Heading Outline (v3.0)
+      // Redirect chain
+      const redirectSection = document.getElementById('seo-redirect-section');
+      redirectSection.hidden = seo.redirectChain.length === 0;
+      if (seo.redirectChain.length > 0) {
+        setText('seo-redirect-count', `${seo.redirectChain.length} ${seo.redirectChain.length === 1 ? 'hop' : 'hops'}`);
+        document.getElementById('seo-redirect-chain').replaceChildren(...seo.redirectChain.map(step => {
+          const item = createElement('li', 'redirect-step');
+          const urls = createElement('span', 'redirect-urls');
+          urls.append(
+            createElement('span', 'redirect-url', step.from),
+            createElement('span', 'redirect-arrow', ' to '),
+            createElement('span', 'redirect-url', step.to)
+          );
+          item.append(createElement('span', 'status-code redirect', String(step.statusCode)), urls);
+          return item;
+        }));
+      }
+
+      // ---- Headings ----
       const headingSection = document.getElementById('seo-heading-section');
-      const headingOutline = document.getElementById('seo-heading-outline');
-      const headingWarning = document.getElementById('seo-heading-warning');
-      if (seoInfo.headingOutline && seoInfo.headingOutline.length > 0) {
-        headingSection.style.display = 'block';
-        headingOutline.innerHTML = seoInfo.headingOutline.map(h => `
-          <div class="heading-item heading-indent-${h.level}">
-            <span class="heading-level">H${h.level}</span>
-            <span class="heading-text">${h.text || '(empty)'}</span>
-          </div>
-        `).join('');
-        headingWarning.style.display = seoInfo.hasSkippedLevels ? 'block' : 'none';
-      } else {
-        headingSection.style.display = 'none';
-      }
+      headingSection.hidden = seo.headingOutline.length === 0;
+      setText('seo-heading-count', `${seo.headingOutline.length} headings`);
+      let lastLevel = 0;
+      document.getElementById('seo-heading-outline').replaceChildren(...seo.headingOutline.map(heading => {
+        // A level that jumps more than one step below the previous heading is a skip.
+        const skipped = lastLevel > 0 && heading.level > lastLevel + 1;
+        lastLevel = heading.level;
+        const item = createElement('li', `heading-item${skipped ? ' skipped' : ''}`);
+        item.style.setProperty('--level', heading.level);
+        item.append(createElement('span', 'heading-level', `H${heading.level}`), createElement('span', 'heading-text', heading.text || '(empty)'));
+        return item;
+      }));
+      document.getElementById('seo-heading-warning').hidden = !seo.hasSkippedLevels;
 
-      // Update Sitemap (v3.0)
-      const sitemapSection = document.getElementById('seo-sitemap-section');
-      if (seoInfo.sitemapUrl && seoInfo.sitemapUrl !== 'Not found') {
-        sitemapSection.style.display = 'block';
-        document.getElementById('seo-sitemap-type').innerText = seoInfo.sitemapUrl;
-        document.getElementById('seo-sitemap-url-count').innerText =
-          seoInfo.urlCount > 0 ? `${seoInfo.urlCount} URLs` :
-          (seoInfo.sitemapCount > 0 ? `${seoInfo.sitemapCount} sub-sitemaps` : '0');
-      } else {
-        sitemapSection.style.display = 'none';
-      }
+      // ---- Links ----
+      setText('seo-links-internal', seo.links.internal);
+      setText('seo-links-external', seo.links.external);
+      setText('seo-links-unique', seo.links.unique);
+      setText('seo-links-nofollow', seo.links.nofollow);
+      setText('seo-links-empty', seo.links.emptyAnchor);
+      this.renderLinks();
 
-      // Update Content Analysis
-      document.getElementById('seo-word-count').innerText = seoInfo.wordCount;
-      this.updateCountIndicator('seo-word-count', seoInfo.wordCount, 300, 10000); // Good if > 300
-
-      document.getElementById('seo-h1-count').innerText = seoInfo.h1Count;
-      this.updateCountIndicator('seo-h1-count', seoInfo.h1Count, 1, 1);
-
-      document.getElementById('seo-h2-count').innerText = seoInfo.h2Count;
-      document.getElementById('seo-images-count').innerText = seoInfo.imagesCount;
-      document.getElementById('seo-images-no-alt').innerText = seoInfo.imagesWithoutAlt;
-
-      if (seoInfo.imagesWithoutAlt > 0) {
-        document.getElementById('seo-images-no-alt').style.color = 'var(--color-poor-text)';
-      }
-
-      document.getElementById('seo-links-internal').innerText = seoInfo.linksInternal;
-      document.getElementById('seo-links-external').innerText = seoInfo.linksExternal;
-
-      document.getElementById('seo-favicon').innerText = seoInfo.hasFavicon ? 'Present' : 'Missing';
-      this.updateSecurityIndicator('seo-favicon', seoInfo.hasFavicon ? 'Yes' : 'No');
-
-      const deprecatedCount = seoInfo.deprecatedTags ? seoInfo.deprecatedTags.length : 0;
-      document.getElementById('seo-deprecated-tags').innerText = deprecatedCount === 0 ? 'None' : `${deprecatedCount} found`;
-      if (deprecatedCount > 0) {
-        document.getElementById('seo-deprecated-tags').style.color = 'var(--color-poor-text)';
-      } else {
-        document.getElementById('seo-deprecated-tags').style.color = 'var(--color-good-text)';
-      }
-
-      // Update Structured Data
-      document.getElementById('seo-schema').innerText = seoInfo.hasSchema;
-      document.getElementById('seo-schema-types').innerText = seoInfo.schemaTypes;
-
-      // Update Open Graph
-      document.getElementById('seo-og-title').innerText = seoInfo.ogTitle;
-      document.getElementById('seo-og-description').innerText = seoInfo.ogDescription;
-      document.getElementById('seo-og-image').innerText = seoInfo.ogImage;
-      document.getElementById('seo-og-type').innerText = seoInfo.ogType;
-
-      // Update Twitter Card
-      document.getElementById('seo-twitter-card').innerText = seoInfo.twitterCard;
-      document.getElementById('seo-twitter-title').innerText = seoInfo.twitterTitle;
-      document.getElementById('seo-twitter-description').innerText = seoInfo.twitterDescription;
-      document.getElementById('seo-twitter-image').innerText = seoInfo.twitterImage;
-
-      console.log(`✓ SEO analysis completed in ${loadTime}ms - DA: ${daScore} | DR: ${drScore} | SEO: ${seoInfo.seoScore}`);
-    } catch (e) {
-      const errorMessage = e.message || 'Unable to analyze SEO';
-      console.error('SEO analysis error:', errorMessage);
-
-      // Set all fields to error state
-      const errorFields = ['seo-title', 'seo-description', 'seo-canonical', 'seo-robots',
-        'seo-indexability-status', 'seo-meta-robots', 'seo-x-robots-tag',
-        'seo-robots-txt-status', 'seo-http-status'];
-      errorFields.forEach(id => {
-        const element = document.getElementById(id);
-        if (element) {
-          element.innerText = 'Error';
-          element.style.color = 'var(--color-poor-text)';
-        }
+      // ---- Images ----
+      const images = seo.images;
+      setText('seo-images-count', images.total);
+      setText('seo-images-no-alt', images.missingAlt);
+      setText('seo-images-no-size', images.noDimensions);
+      setText('seo-images-oversized', images.oversized);
+      setText('seo-images-heavy', images.heavy);
+      setText('seo-images-weight', images.totalBytes ? `${formatBytes(images.totalBytes)} of images loaded` : '');
+      const imageRows = images.list.slice(0, 60).map(image => {
+        const item = createElement('li', `row${image.problems.length ? ' has-problem' : ''}`);
+        const name = image.src.split(/[?#]/)[0].split('/').pop() || image.src;
+        const facts = [
+          image.naturalWidth ? `${image.naturalWidth} \u00D7 ${image.naturalHeight}` : '',
+          image.format.toUpperCase(),
+          formatBytes(image.bytes),
+          image.lazy ? 'lazy' : '',
+        ].filter(Boolean).join(', ');
+        const main = createElement('span', 'row-main');
+        main.append(createElement('span', 'row-title', name), createElement('span', 'row-sub', image.hasAlt ? (image.alt ? `alt: ${image.alt}` : 'alt is empty (decorative)') : 'no alt attribute'));
+        const side = createElement('span', 'row-side');
+        side.append(createElement('span', 'row-facts num', facts));
+        if (image.problems.length) side.append(createElement('span', 'row-problem', image.problems.join('. ')));
+        item.append(main, side);
+        item.title = image.src;
+        return item;
       });
+      document.getElementById('seo-images-list').replaceChildren(...imageRows);
+      if (images.total === 0) document.getElementById('seo-images-list').append(createElement('li', 'row row-empty', 'This page has no images.'));
+      else if (images.total > imageRows.length) {
+        document.getElementById('seo-images-list').append(createElement('li', 'row row-empty', `Showing the ${imageRows.length} images most worth a look, of ${images.total}.`));
+      }
+
+      // ---- Structured data ----
+      const schema = seo.schema;
+      document.getElementById('seo-schema-section').hidden = !schema.hasAny && schema.parseErrors === 0;
+      setText('seo-schema-meta', [
+        `${schema.items.length} ${schema.items.length === 1 ? 'item' : 'items'}`,
+        schema.parseErrors ? `${schema.parseErrors} invalid` : '',
+        schema.microdata.length ? `microdata: ${schema.microdata.join(', ')}` : '',
+      ].filter(Boolean).join(', '));
+      document.getElementById('seo-schema-list').replaceChildren(...schema.items.map(entry => {
+        const details = createElement('details', `schema-item${entry.missing.length ? ' has-problem' : ''}`);
+        const summary = createElement('summary', 'schema-head');
+        summary.append(
+          createElement('span', 'schema-type', entry.type),
+          createElement('span', 'schema-summary', entry.summary[0] || ''),
+          createElement('span', `schema-state ${entry.missing.length ? 'is-warn' : 'is-pass'}`,
+            entry.missing.length ? `Missing ${entry.missing.join(', ')}`
+              : (entry.recommended.length ? `Could add ${entry.recommended.join(', ')}`
+                : (entry.checked ? 'Required properties present' : '')))
+        );
+        details.append(summary, createElement('pre', 'schema-json', entry.json));
+        return details;
+      }));
+
+      // ---- Social ----
+      const social = seo.social;
+      setText('seo-og-title', social.ogTitle || seo.title || 'No title');
+      setText('seo-og-description', social.ogDescription || seo.description || '');
+      setText('seo-social-meta', [social.ogTitle && 'Open Graph', social.twitterCard && 'Twitter card'].filter(Boolean).join(' and ') || 'No sharing tags');
+      const socialRows = () => [
+        { label: 'og:title', value: social.ogTitle || 'Not set', state: social.ogTitle ? 'pass' : 'warn', wide: true },
+        { label: 'og:description', value: social.ogDescription || 'Not set', state: social.ogDescription ? 'pass' : 'warn', wide: true },
+        { label: 'og:image', value: social.ogImage || 'Not set', state: social.ogImage ? (this.ogImageState || 'pass') : 'warn', meta: this.ogImageNote || '', wide: true },
+        { label: 'og:type', value: social.ogType || 'Not set', state: social.ogType ? 'pass' : 'info' },
+        { label: 'og:url', value: social.ogUrl || 'Not set', state: social.ogUrl ? 'pass' : 'info' },
+        { label: 'twitter:card', value: social.twitterCard || 'Not set', state: social.twitterCard ? 'pass' : 'info' },
+        { label: 'twitter:image', value: social.twitterImage || (social.ogImage ? 'Falls back to og:image' : 'Not set'), state: social.twitterImage || social.ogImage ? 'pass' : 'info' },
+      ];
+      this.ogImageState = '';
+      this.ogImageNote = '';
+      renderChecks(document.getElementById('seo-social-checks'), socialRows());
+
+      // The share image is added once it has loaded, so a broken URL leaves no empty frame; its real size is then checked.
+      const shareCard = document.getElementById('seo-share-card');
+      shareCard.querySelector('.share-image')?.remove();
+      const imageSource = social.ogImage || social.twitterImage;
+      if (imageSource) {
+        try {
+          const imageUrl = new URL(imageSource, this.url);
+          if (imageUrl.protocol === 'https:') {
+            const preview = createElement('img', 'share-image');
+            preview.alt = '';
+            preview.width = 160;
+            preview.height = 84;
+            preview.referrerPolicy = 'no-referrer';
+            preview.onload = () => {
+              shareCard.prepend(preview);
+              const tooSmall = preview.naturalWidth < 600 || preview.naturalHeight < 315;
+              this.ogImageState = tooSmall ? 'warn' : 'pass';
+              this.ogImageNote = `${preview.naturalWidth} \u00D7 ${preview.naturalHeight}${tooSmall ? ', small: 1200 \u00D7 630 is recommended' : ''}`;
+              renderChecks(document.getElementById('seo-social-checks'), socialRows());
+            };
+            preview.onerror = () => {
+              this.ogImageState = 'fail';
+              this.ogImageNote = 'the image did not load';
+              renderChecks(document.getElementById('seo-social-checks'), socialRows());
+            };
+            // The image is read by the worker, without cookies, and shown from a copy: this
+            // page itself never loads anything from an address a website chose.
+            chrome.runtime.sendMessage({ type: 'FETCH_IMAGE', url: imageUrl.href, page: this.url })
+              .then((image) => {
+                if (image?.ok) preview.src = image.dataUrl;
+                else preview.onerror();
+              })
+              .catch(() => preview.onerror());
+          }
+        } catch (_e) {
+          // Not a usable URL: no preview.
+        }
+      }
+    } catch (e) {
+      const errorMessage = e.message || 'Unable to analyse this page';
+      console.error('SEO analysis error:', errorMessage);
+      errorNote.innerText = errorMessage;
+      errorNote.hidden = false;
+      this.seoInfoLoaded = false;
     } finally {
-      if (loadingEl) loadingEl.style.display = 'none';
+      setBusy('seo', false);
     }
   }
 
+  // Link rows for the current filter. Broken-link results are merged in once checked.
+  renderLinks() {
+    const links = this.seoInfo?.links;
+    if (!links) return;
+    const filter = this.linkFilter || 'all';
+    const results = this.linkResults || new Map();
+    const isBroken = (link) => { const result = results.get(link.href); return result && !result.ok; };
+    const visible = links.list.filter(link =>
+      filter === 'all' ? true :
+      filter === 'internal' ? link.internal :
+      filter === 'external' ? !link.internal :
+      filter === 'nofollow' ? link.nofollow : isBroken(link));
+
+    const rows = visible.slice(0, 150).map(link => {
+      const result = results.get(link.href);
+      const item = createElement('li', `row${isBroken(link) ? ' has-problem' : ''}`);
+      const main = createElement('span', 'row-main');
+      main.append(createElement('span', 'row-title', link.text || '(no anchor text)'), createElement('span', 'row-sub', link.href));
+      const side = createElement('span', 'row-side');
+      const tags = [link.internal ? 'internal' : 'external', link.rel, link.count > 1 ? `${link.count} times` : ''].filter(Boolean).join(', ');
+      side.append(createElement('span', 'row-facts', tags));
+      if (result) {
+        side.append(createElement('span', result.ok ? 'row-ok num' : 'row-problem num',
+          result.status ? `${result.status}${result.redirected ? ', redirected' : ''}` : result.error));
+      }
+      item.append(main, side);
+      return item;
+    });
+    const list = document.getElementById('seo-links-list');
+    list.replaceChildren(...rows);
+    if (visible.length === 0) list.append(createElement('li', 'row row-empty', 'No links match this filter.'));
+    else if (visible.length > rows.length || links.truncated) {
+      list.append(createElement('li', 'row row-empty', `Showing ${rows.length} of ${links.unique} unique links.`));
+    }
+  }
+
+  // Asks the service worker for the status of every unique link, in batches so progress is visible.
+  async checkBrokenLinks(button) {
+    const links = this.seoInfo?.links?.list || [];
+    if (!links.length || this.checkingLinks) return;
+    this.checkingLinks = true;
+    button.disabled = true;
+    const status = document.getElementById('seo-links-status');
+    this.linkResults = new Map();
+    const urls = links.slice(0, 200).map(link => link.href);
+
+    try {
+      for (let start = 0; start < urls.length; start += 20) {
+        status.innerText = `Checking ${Math.min(start + 20, urls.length)} of ${urls.length}`;
+        const batch = await chrome.runtime.sendMessage({ type: 'CHECK_LINKS', urls: urls.slice(start, start + 20), page: this.url });
+        if (!Array.isArray(batch)) throw new Error(batch?.error || 'The check could not run');
+        batch.forEach(result => this.linkResults.set(result.url, result));
+        this.renderLinks();
+      }
+      const broken = Array.from(this.linkResults.values()).filter(result => !result.ok).length;
+      status.innerText = broken === 0
+        ? `${urls.length} links checked, none broken`
+        : `${broken} of ${urls.length} links did not answer with success`;
+      const brokenFilter = document.getElementById('seo-links-filter-broken');
+      brokenFilter.hidden = broken === 0;
+      if (broken > 0) brokenFilter.click();
+    } catch (e) {
+      status.innerText = `Link check failed: ${e.message}`;
+    } finally {
+      this.checkingLinks = false;
+      button.disabled = false;
+    }
+  }
+
+  // Outlines elements in the inspected page with a stylesheet that the same button removes again.
+  async toggleHighlight(button) {
+    const kind = button.dataset.highlight;
+    try {
+      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      const [{ result }] = await chrome.scripting.executeScript({
+        target: { tabId: tab.id },
+        args: [kind],
+        func: (name) => {
+          const id = `vantag-highlight-${name}`;
+          const existing = document.getElementById(id);
+          if (existing) { existing.remove(); return false; }
+          const rules = {
+            headings: [1, 2, 3, 4, 5, 6].map(level =>
+              `h${level}{outline:2px solid #ca0b0a!important;outline-offset:2px!important}` +
+              `h${level}::before{content:"H${level}"!important;margin-right:6px!important;padding:1px 5px!important;border-radius:3px!important;background:#ca0b0a!important;color:#fff!important;font:600 11px/1.4 system-ui,sans-serif!important;vertical-align:middle!important}`).join(''),
+            nofollow: 'a[rel~="nofollow"],a[rel~="sponsored"],a[rel~="ugc"]{outline:2px dashed #ca0b0a!important;outline-offset:2px!important;background:rgba(202,11,10,.12)!important}',
+            images: 'img:not([alt]){outline:4px solid #ca0b0a!important;outline-offset:-4px!important;filter:saturate(.3)!important}',
+          };
+          const style = document.createElement('style');
+          style.id = id;
+          style.textContent = rules[name] || '';
+          document.documentElement.append(style);
+          return true;
+        },
+      });
+      button.setAttribute('aria-pressed', String(result));
+    } catch (e) {
+      console.warn('Highlight failed:', e.message);
+    }
+  }
+
+  // Buttons inside the SEO tab: link filters, the broken-link check and the on-page highlights.
+  initSeoTools() {
+    document.querySelectorAll('.filter').forEach(button => {
+      button.addEventListener('click', () => {
+        this.linkFilter = button.dataset.filter;
+        document.querySelectorAll('.filter').forEach(other => other.setAttribute('aria-pressed', String(other === button)));
+        this.renderLinks();
+      });
+    });
+    const check = document.getElementById('seo-links-check');
+    check?.addEventListener('click', () => this.checkBrokenLinks(check));
+    document.querySelectorAll('[data-highlight]').forEach(button => {
+      button.addEventListener('click', () => this.toggleHighlight(button));
+    });
+  }
+
   async loadTechInfo() {
-    const loadingEl = document.getElementById('tech-loading');
-    if (loadingEl) loadingEl.style.display = 'flex';
+    setBusy('tech', true);
     this.techInfoLoaded = true;
 
     try {
       const startTime = performance.now();
-      const techInfo = await TechInfo.load(this.url);
+      const techInfo = await this.cached('tech', () => TechInfo.load(this.url));
       const loadTime = Math.round(performance.now() - startTime);
 
-      // Helper to format list or show "-"
-      const formatList = (list) => {
-        if (!list || list.length === 0) return '-';
-        return list.join(', ');
-      };
+      // Frameworks always shows, so an empty result is stated; the other rows only appear with findings.
+      fillChips(document.getElementById('tech-frameworks'), techInfo.frameworks);
+      ['ui', 'libraries', 'analytics', 'fonts', 'hosting'].forEach(group => {
+        const value = document.getElementById(`tech-${group}`);
+        const list = techInfo[group] || [];
+        fillChips(value, list);
+        value.closest('.info-item').hidden = list.length === 0;
+      });
 
-      // CMS
-      document.getElementById('tech-cms').innerText = formatList(techInfo.cms);
+      // Server, with the language and databases the headers reveal
+      const hasServer = techInfo.server && techInfo.server !== 'Unknown';
+      document.getElementById('tech-server').innerText = hasServer ? techInfo.server : 'Not disclosed';
 
-      // Server & Backend
-      document.getElementById('tech-server').innerText = techInfo.server || 'Unknown';
+      const backend = [];
+      if (techInfo.language && techInfo.language !== 'Unknown') backend.push(techInfo.language);
+      if (techInfo.databases && techInfo.databases.length > 0) backend.push(techInfo.databases.join(', '));
+      document.getElementById('tech-language').innerText = backend.join(', ');
 
-      let langText = '';
-      if (techInfo.language && techInfo.language !== 'Unknown') {
-        langText = techInfo.language;
-      }
-      if (techInfo.databases && techInfo.databases.length > 0) {
-        langText += (langText ? ' | ' : '') + techInfo.databases.join(', ');
-      }
-      document.getElementById('tech-language').innerText = langText;
-
-      // Frameworks
-      document.getElementById('tech-frameworks').innerText = formatList(techInfo.frameworks);
-
-      // Analytics
-      document.getElementById('tech-analytics').innerText = formatList(techInfo.analytics);
-
-      // Fonts
-      document.getElementById('tech-fonts').innerText = formatList(techInfo.fonts);
+      // Platform (CMS or site builder): only shown when one is identified.
+      const platform = techInfo.platform || [];
+      fillChips(document.getElementById('tech-platform'), platform);
+      document.getElementById('tech-platform-row').hidden = platform.length === 0;
 
       console.log(`✓ Tech analysis completed in ${loadTime}ms`);
     } catch (e) {
@@ -577,85 +948,61 @@ class Popup {
       console.error('Tech analysis error:', errorMessage);
 
       // Show error in fields
-      ['tech-cms', 'tech-server', 'tech-frameworks', 'tech-analytics', 'tech-fonts'].forEach(id => {
+      ['tech-frameworks', 'tech-ui', 'tech-libraries', 'tech-analytics', 'tech-fonts', 'tech-hosting', 'tech-server'].forEach(id => {
         document.getElementById(id).innerText = 'Error loading data';
         document.getElementById(id).style.color = 'var(--color-poor-text)';
       });
     } finally {
-      if (loadingEl) loadingEl.style.display = 'none';
+      setBusy('tech', false);
     }
   }
 
   async loadA11yInfo() {
-    const loadingEl = document.getElementById('a11y-loading');
-    if (loadingEl) loadingEl.style.display = 'flex';
+    setBusy('a11y', true);
     this.a11yInfoLoaded = true;
 
     try {
       const startTime = performance.now();
-      const a11yInfo = await A11yInfo.load();
+      const a11yInfo = await this.cached('a11y', () => A11yInfo.load(), info => !info.error);
       const loadTime = Math.round(performance.now() - startTime);
 
-      // Update Score
-      this.updateCircleScore('a11y-score-circle', 'a11y-score-text', a11yInfo.score,
-        a11yInfo.score >= 90 ? 'good' : a11yInfo.score >= 70 ? 'needs-improvement' : 'poor'
-      );
+      // A page that cannot be scripted has no score: say so instead of showing a zero.
+      const a11yError = document.getElementById('a11y-error');
+      a11yError.innerText = a11yInfo.error || '';
+      a11yError.hidden = !a11yInfo.error;
+      document.getElementById('a11y-note').innerText = a11yInfo.checksNote || '';
 
-      // Update Level
       const levelEl = document.getElementById('a11y-level');
-      levelEl.innerText = a11yInfo.complianceLevel;
-      if (a11yInfo.score >= 90) levelEl.style.color = 'var(--color-good-text)';
-      else if (a11yInfo.score >= 70) levelEl.style.color = 'var(--color-needs-improvement-text)';
-      else levelEl.style.color = 'var(--color-poor-text)';
+      levelEl.innerText = a11yInfo.complianceLevel || '-';
+      if (a11yInfo.score === null || a11yInfo.score === undefined) {
+        document.getElementById('a11y-score-text').innerText = '-';
+        levelEl.style.color = '';
+      } else {
+        const a11yRating = a11yInfo.score >= 90 ? 'good' : a11yInfo.score >= 70 ? 'needs-improvement' : 'poor';
+        this.updateCircleScore('a11y-score-circle', 'a11y-score-text', a11yInfo.score, a11yRating);
+        levelEl.style.color = `var(--color-${a11yRating}-text)`;
+      }
 
       // Update A11y Fix Suggestions
       const a11yFixContainer = document.getElementById('a11y-fix-suggestions');
       const a11yFixList = document.getElementById('a11y-fix-list');
       if (a11yFixContainer && a11yFixList) {
-        if (a11yInfo.fixSuggestions && a11yInfo.fixSuggestions.length > 0) {
-          a11yFixList.innerHTML = '';
-          a11yInfo.fixSuggestions.forEach(suggestion => {
-            const li = document.createElement('li');
-            li.textContent = suggestion;
-            a11yFixList.appendChild(li);
-          });
-          a11yFixContainer.style.display = 'block';
-        } else {
-          a11yFixContainer.style.display = 'none';
-        }
+        const a11ySuggestions = a11yInfo.fixSuggestions || [];
+        fillList(a11yFixList, a11ySuggestions);
+        a11yFixContainer.hidden = a11ySuggestions.length === 0;
       }
 
       // Update Issues
       const issuesContainer = document.getElementById('a11y-issues-container');
       const issuesList = document.getElementById('a11y-issues-list');
-      issuesList.innerHTML = '';
-
-      if (a11yInfo.issues.length > 0) {
-        a11yInfo.issues.forEach(issue => {
-          const li = document.createElement('li');
-          li.textContent = `[${issue.category}] ${issue.text}`;
-          issuesList.appendChild(li);
-        });
-        issuesContainer.style.display = 'block';
-      } else {
-        issuesContainer.style.display = 'none';
-      }
+      fillList(issuesList, a11yInfo.issues.map(issue => `${issue.category}: ${issue.text}`));
+      issuesContainer.hidden = a11yInfo.issues.length === 0;
 
       // Update Good Practices
       const goodContainer = document.getElementById('a11y-good-container');
       const goodList = document.getElementById('a11y-good-list');
-      goodList.innerHTML = '';
-
-      if (a11yInfo.goodPractices.length > 0) {
-        a11yInfo.goodPractices.forEach(practice => {
-          const li = document.createElement('li');
-          li.textContent = practice;
-          goodList.appendChild(li);
-        });
-        goodContainer.style.display = 'block';
-      } else {
-        goodContainer.style.display = 'none';
-      }
+      fillList(goodList, a11yInfo.goodPractices);
+      goodContainer.hidden = a11yInfo.goodPractices.length === 0;
 
       // Update Stats
       document.getElementById('a11y-stats-images').innerText = a11yInfo.stats.images;
@@ -668,7 +1015,7 @@ class Popup {
       const errorMessage = e.message || 'Unable to analyze Accessibility';
       console.error('A11y analysis error:', errorMessage);
     } finally {
-      if (loadingEl) loadingEl.style.display = 'none';
+      setBusy('a11y', false);
     }
   }
 
@@ -687,16 +1034,9 @@ class Popup {
     scoreCircle.style.strokeDashoffset = dashoffset;
 
     // Color based on score
-    if (score >= 80) {
-      scoreCircle.style.stroke = 'var(--color-good)';
-      scoreText.style.color = 'var(--color-good)';
-    } else if (score >= 50) {
-      scoreCircle.style.stroke = 'var(--color-needs-improvement)';
-      scoreText.style.color = 'var(--color-needs-improvement)';
-    } else {
-      scoreCircle.style.stroke = 'var(--color-poor)';
-      scoreText.style.color = 'var(--color-poor)';
-    }
+    const rating = score >= 80 ? 'good' : score >= 50 ? 'needs-improvement' : 'poor';
+    scoreCircle.style.stroke = `var(--color-${rating})`;
+    scoreText.style.color = `var(--color-${rating}-text)`;
   }
 
   updateCircleScore(circleId, textId, score, rating) {
@@ -722,42 +1062,7 @@ class Popup {
 
     const color = colorMap[rating] || 'var(--color-text-muted)';
     scoreCircle.style.stroke = color;
-    scoreText.style.color = color;
-  }
-
-  updateSecurityIndicator(elementId, value) {
-    const element = document.getElementById(elementId);
-    if (!element) return;
-
-    if (value === 'Yes' || value === 'Enabled' || value === 'Configured') {
-      element.style.color = 'var(--color-good-text)';
-      element.style.fontWeight = '600';
-    } else if (value === 'No' || (typeof value === 'string' && value.includes('Not'))) {
-      element.style.color = 'var(--color-poor-text)';
-      element.style.fontWeight = '600';
-    } else {
-      element.style.color = 'var(--color-text-muted)';
-    }
-  }
-
-  updateLengthIndicator(elementId, length, min, max) {
-    const element = document.getElementById(elementId);
-    if (length === 0) {
-      element.style.color = 'var(--color-poor-text)';
-    } else if (length >= min && length <= max) {
-      element.style.color = 'var(--color-good-text)';
-    } else {
-      element.style.color = 'var(--color-needs-improvement-text)';
-    }
-  }
-
-  updateCountIndicator(elementId, count, min, max) {
-    const element = document.getElementById(elementId);
-    if (count >= min && count <= max) {
-      element.style.color = 'var(--color-good-text)';
-    } else {
-      element.style.color = 'var(--color-needs-improvement-text)';
-    }
+    scoreText.style.color = colorMap[rating] ? `var(--color-${rating}-text)` : color;
   }
 
   initStatus() {
@@ -819,18 +1124,8 @@ class Popup {
 
     const suggestions = this.generateVitalsFixSuggestions();
 
-    if (suggestions.length === 0) {
-      container.style.display = 'none';
-      return;
-    }
-
-    list.innerHTML = '';
-    suggestions.forEach(text => {
-      const li = document.createElement('li');
-      li.textContent = text;
-      list.appendChild(li);
-    });
-    container.style.display = 'block';
+    fillList(list, suggestions);
+    container.hidden = suggestions.length === 0;
   }
 
   generateVitalsFixSuggestions() {
@@ -939,16 +1234,18 @@ class Popup {
     const abbr = metric.abbr;
     const local = metric.formatValue(metric.local);
     const assessment = metric.rating;
-    let text = `Your local <strong>${abbr}</strong> experience is <strong class="hovercard-local">${local}</strong> and rated <strong class="hovercard-local">${assessment}</strong>.`;
+    const strong = (value, className = '') => createElement('strong', className, String(value ?? ''));
+    const parts = ['Your local ', strong(abbr), ' experience is ', strong(local, 'hovercard-local'), ' and rated ', strong(assessment, 'hovercard-local'), '.'];
 
     if (fieldData) {
       const assessmentIndex = metric.getAssessmentIndex(metric.rating);
       const density = metric.getDensity(assessmentIndex, 0);
       const scope = CrUX.isOriginFallback(fieldData) ? 'origin' : 'page';
-      text += ` <strong>${density}</strong> of <span class="nowrap">real-user</span> ${formFactor.toLowerCase()} <strong>${abbr}</strong> experiences on this ${scope} were also rated <strong class="hovercard-local">${assessment}</strong>.`
+      parts.push(' ', strong(density), ' of ', createElement('span', 'nowrap', 'real-user'), ` ${String(formFactor).toLowerCase()} `, strong(abbr),
+        ` experiences on this ${scope} were also rated `, strong(assessment, 'hovercard-local'), '.');
     }
 
-    hovercard.innerHTML = text;
+    hovercard.replaceChildren(...parts);
   }
 
   renderMetrics() {
@@ -960,6 +1257,7 @@ class Popup {
     const fragment = template.content.cloneNode(true);
     const metricElement = fragment.querySelector('.metric-wrapper');
     const name = fragment.querySelector('.metric-name');
+    const abbr = fragment.querySelector('.metric-abbr');
     const local = fragment.querySelector('.metric-performance-local');
     const localValue = fragment.querySelector('.metric-performance-local-value');
     const infoElement = fragment.querySelector('.info');
@@ -968,6 +1266,7 @@ class Popup {
 
     metricElement.id = metric.id;
     name.innerText = metric.name;
+    if (abbr) abbr.innerText = metric.abbr;
     local.style.marginLeft = metric.getRelativePosition(metric.local);
     localValue.innerText = metric.formatValue(metric.local);
     metricElement.classList.toggle(rating, !!rating);
@@ -1002,7 +1301,8 @@ class Popup {
     if (CrUX.isOriginFallback(fieldData)) {
       const fragment = document.createDocumentFragment();
       const span = document.createElement('span');
-      span.innerHTML = `Page-level field data is not available<br>Comparing local metrics to <strong>origin-level ${formFactor.toLowerCase()} field data</strong> instead`;
+      span.append('Page-level field data is not available', document.createElement('br'), 'Comparing local metrics to ',
+        createElement('strong', '', `origin-level ${String(formFactor).toLowerCase()} field data`), ' instead');
       fragment.appendChild(span);
       this.setStatus(fragment);
       this.setPage(CrUX.getOrigin(fieldData));
@@ -1048,6 +1348,29 @@ class Popup {
     });
   }
 
+  // Results of an analysis are kept for the tab until it navigates, so closing and reopening
+  // the popup shows them at once instead of repeating every lookup. The service worker drops
+  // them when the tab loads a new document; a URL change or 10 minutes also retire them.
+  async cached(name, load, worthKeeping = () => true) {
+    const session = chrome.storage?.session;
+    let key = null;
+    try {
+      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      if (session && tab?.id !== undefined) key = `analysis:${tab.id}:${name}`;
+      const hit = key && (await session.get(key))[key];
+      if (hit && hit.url === this.url && Date.now() - hit.at < 600000) return hit.data;
+    } catch (_e) {
+      // No cache available: analyse as usual.
+    }
+
+    const data = await load();
+    if (key && worthKeeping(data)) {
+      // A result too large for the session store is simply not kept.
+      session.set({ [key]: { url: this.url, at: Date.now(), data } }).catch(() => {});
+    }
+    return data;
+  }
+
   initFooterLinks() {
     const optionsLink = document.getElementById('open-options');
 
@@ -1077,16 +1400,14 @@ class Popup {
       }
 
       // Preload all tabs that haven't been loaded yet before exporting.
-      const promises = [];
-      if (!this.serverInfoLoaded) promises.push(this.loadServerInfo());
-      if (!this.dnsInfoLoaded) promises.push(this.loadDNSInfo());
-      if (!this.seoInfoLoaded) promises.push(this.loadSEOInfo());
-      if (!this.techInfoLoaded) promises.push(this.loadTechInfo());
-      if (!this.a11yInfoLoaded) promises.push(this.loadA11yInfo());
-
-      if (promises.length > 0) {
-        await Promise.all(promises);
-      }
+      // A tab that is still loading is waited for as well, not exported half-filled.
+      await Promise.all([
+        this.serverInfoLoaded ? this.pending.server : (this.pending.server = this.loadServerInfo()),
+        this.dnsInfoLoaded ? this.pending.dns : (this.pending.dns = this.loadDNSInfo()),
+        this.seoInfoLoaded ? this.pending.seo : (this.pending.seo = this.loadSEOInfo()),
+        this.techInfoLoaded ? this.pending.tech : (this.pending.tech = this.loadTechInfo()),
+        this.a11yInfoLoaded ? this.pending.a11y : (this.pending.a11y = this.loadA11yInfo()),
+      ]);
 
       // Allow the DOM to settle after the last updates.
       await new Promise(resolve => requestAnimationFrame(resolve));
@@ -1118,8 +1439,17 @@ class Popup {
     const timestamp = this.timestamp || new Date().toLocaleString();
     const date = new Date().toISOString();
 
+    // Everything below the headings comes from the analysed site (its HTML, headers, DNS
+    // records, robots.txt): it is written as plain text, so it cannot add Markdown or HTML
+    // of its own to the report.
+    const mdText = (value, max = 600) => {
+      const text = String(value ?? '').replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, ' ').trim().slice(0, max);
+      return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        .replace(/[\\`*_{}\[\]()#+!|~]/g, '\\$&') || '-';
+    };
+
     let md = `# Web Vitals Report\n\n`;
-    md += `**URL:** ${url}\n`;
+    md += `**URL:** ${mdText(url, 2000)}\n`;
     md += `**Date:** ${date}\n\n`;
 
     // --- Web Vitals ---
@@ -1131,7 +1461,7 @@ class Popup {
     Object.entries(vitalNames).forEach(([key, name]) => {
       const metric = this.metrics[key];
       if (metric) {
-        md += `| ${name} | ${metric.formatValue(metric.local)} | ${metric.rating || 'N/A'} |\n`;
+        md += `| ${name} | ${mdText(metric.formatValue(metric.local))} | ${mdText(metric.rating || 'N/A')} |\n`;
       } else {
         md += `| ${name} | - | Not loaded |\n`;
       }
@@ -1157,7 +1487,7 @@ class Popup {
       md += `|-------|-------|\n`;
       serverFields.forEach(f => {
         const el = document.getElementById(f.id);
-        md += `| ${f.label} | ${el ? el.innerText.trim() : '-'} |\n`;
+        md += `| ${f.label} | ${el ? mdText(el.innerText.trim().replace(/\s*\n+\s*/g, ', ')) : '-'} |\n`;
       });
     } else {
       md += `_Not loaded. Visit the Server Info tab to populate this section._\n`;
@@ -1181,7 +1511,7 @@ class Popup {
       md += `|-------|-------|\n`;
       dnsFields.forEach(f => {
         const el = document.getElementById(f.id);
-        md += `| ${f.label} | ${el ? el.innerText.trim() : '-'} |\n`;
+        md += `| ${f.label} | ${el ? mdText(el.innerText.trim().replace(/\s*\n+\s*/g, ', ')) : '-'} |\n`;
       });
     } else {
       md += `_Not loaded. Visit the DNS Info tab to populate this section._\n`;
@@ -1190,48 +1520,47 @@ class Popup {
 
     // --- SEO Analysis ---
     md += `## SEO Analysis\n\n`;
-    if (this.seoInfoLoaded) {
-      const daText = document.getElementById('domain-authority-text')?.innerText.trim() || '-';
-      const drText = document.getElementById('domain-rating-text')?.innerText.trim() || '-';
-      const seoText = document.getElementById('seo-score-text')?.innerText.trim() || '-';
-      md += `| Score | Value |\n`;
-      md += `|-------|-------|\n`;
-      md += `| Domain Authority | ${daText} |\n`;
-      md += `| Domain Rating | ${drText} |\n`;
-      md += `| SEO Score | ${seoText} |\n`;
-      md += `\n`;
-
-      const seoFields = [
-        { id: 'seo-title', label: 'Title' },
-        { id: 'seo-description', label: 'Meta Description' },
-        { id: 'seo-canonical', label: 'Canonical URL' },
-        { id: 'seo-robots', label: 'Robots' },
-        { id: 'seo-language', label: 'Language' },
-        { id: 'seo-viewport', label: 'Viewport' },
-        { id: 'seo-charset', label: 'Charset' },
-        { id: 'seo-word-count', label: 'Word Count' },
-        { id: 'seo-h1-count', label: 'H1 Tags' },
-        { id: 'seo-h2-count', label: 'H2 Tags' },
-        { id: 'seo-images-count', label: 'Total Images' },
-        { id: 'seo-images-no-alt', label: 'Images Without Alt' },
-        { id: 'seo-links-internal', label: 'Internal Links' },
-        { id: 'seo-links-external', label: 'External Links' },
-        { id: 'seo-favicon', label: 'Favicon' },
-        { id: 'seo-deprecated-tags', label: 'Deprecated Tags' },
-        { id: 'seo-schema', label: 'Schema.org Present' },
-        { id: 'seo-schema-types', label: 'Schema Types' },
-        { id: 'seo-og-title', label: 'OG Title' },
-        { id: 'seo-og-description', label: 'OG Description' },
-        { id: 'seo-og-type', label: 'OG Type' },
-        { id: 'seo-twitter-card', label: 'Twitter Card' },
+    const seo = this.seoInfo;
+    if (this.seoInfoLoaded && seo) {
+      const cell = (value) => mdText(value ?? '-');
+      const rows = [
+        ['SEO score', `${seo.seoScore} / 100`],
+        ['Indexability', seo.indexability.blockers.length ? `${seo.indexability.status}: ${seo.indexability.blockers.join(', ')}` : seo.indexability.status],
+        ['HTTP status', seo.httpStatus || 'Unknown'],
+        ['Title', `${seo.title} (${seo.titleLength} characters)`],
+        ['Meta description', `${seo.description} (${seo.descriptionLength} characters)`],
+        ['Canonical', `${seo.canonical.href || 'Not set'} (${seo.canonical.note})`],
+        ['Meta robots', seo.robotsMeta || 'Not set'],
+        ['X-Robots-Tag', seo.xRobotsTag || 'Not set'],
+        ['robots.txt', seo.robots.status],
+        ['Sitemap', seo.sitemap.found ? seo.sitemap.url : (seo.sitemap.unknown ? 'Could not be read' : 'Not found')],
+        ['URL in sitemap', seo.sitemap.inSitemap === true ? 'Yes' : seo.sitemap.inSitemap === false ? 'No' : 'Unknown'],
+        ['Language', seo.language || 'Not set'],
+        ['Words', seo.wordCount],
+        ['Headings', `${seo.h1Count} H1, ${seo.h2Count} H2, ${seo.headingOutline.length} in total`],
+        ['Images', `${seo.images.total} (${seo.images.missingAlt} without alt, ${seo.images.oversized} oversized)`],
+        ['Links', `${seo.links.internal} internal, ${seo.links.external} external, ${seo.links.nofollow} nofollow`],
+        ['Structured data', seo.schema.types.join(', ') || 'None'],
+        ['Open Graph', seo.social.ogTitle ? 'Present' : 'Missing'],
+        ['Content in HTML source', seo.rendering.available ? `${Math.round(seo.rendering.wordShare * 100)}% of the text` : 'Unknown'],
       ];
-      md += `### Basic Information\n\n`;
-      md += `| Field | Value |\n`;
-      md += `|-------|-------|\n`;
-      seoFields.forEach(f => {
-        const el = document.getElementById(f.id);
-        md += `| ${f.label} | ${el ? el.innerText.trim() : '-'} |\n`;
+      md += `| Field | Value |\n|-------|-------|\n`;
+      rows.forEach(([label, value]) => { md += `| ${label} | ${cell(value)} |\n`; });
+
+      md += `\n### Crawler access\n\n| Crawler | Access | Rule |\n|---------|--------|------|\n`;
+      seo.robots.crawlers.forEach(crawler => {
+        md += `| ${mdText(crawler.label)} | ${crawler.allowed === null ? 'Unknown' : (crawler.allowed ? 'Allowed' : 'Blocked')} | ${cell(crawler.rule || '-')} |\n`;
       });
+
+      if (seo.issues.length) {
+        md += `\n### To fix\n\n`;
+        seo.issues.forEach(issue => { md += `- **${mdText(issue.title)}.** ${mdText(issue.fix)}\n`; });
+      }
+      const broken = Array.from((this.linkResults || new Map()).values()).filter(result => !result.ok);
+      if (broken.length) {
+        md += `\n### Broken links\n\n`;
+        broken.forEach(result => { md += `- ${mdText(result.url, 2000)} (${mdText(result.status || result.error)})\n`; });
+      }
     } else {
       md += `_Not loaded. Visit the SEO tab to populate this section._\n`;
     }
@@ -1241,17 +1570,21 @@ class Popup {
     md += `## Tech Stack\n\n`;
     if (this.techInfoLoaded) {
       const techFields = [
-        { id: 'tech-cms', label: 'CMS / Generator' },
-        { id: 'tech-server', label: 'Server & Backend' },
-        { id: 'tech-frameworks', label: 'Frameworks & Libraries' },
+        { id: 'tech-frameworks', label: 'Frameworks' },
+        { id: 'tech-ui', label: 'UI & Styling' },
+        { id: 'tech-libraries', label: 'Libraries' },
         { id: 'tech-analytics', label: 'Analytics & Tools' },
         { id: 'tech-fonts', label: 'Fonts' },
+        { id: 'tech-hosting', label: 'Hosting & CDN' },
+        { id: 'tech-server', label: 'Server' },
+        { id: 'tech-platform', label: 'Platform' },
       ];
       md += `| Field | Value |\n`;
       md += `|-------|-------|\n`;
       techFields.forEach(f => {
         const el = document.getElementById(f.id);
-        md += `| ${f.label} | ${el ? el.innerText.trim() : '-'} |\n`;
+        // textContent, not innerText: the chips are flex items, and innerText would break the row.
+        md += `| ${f.label} | ${el ? mdText(el.textContent) : '-'} |\n`;
       });
     } else {
       md += `_Not loaded. Visit the Tech Stack tab to populate this section._\n`;
@@ -1263,8 +1596,8 @@ class Popup {
     if (this.a11yInfoLoaded) {
       const a11yScore = document.getElementById('a11y-score-text')?.innerText.trim() || '-';
       const a11yLevel = document.getElementById('a11y-level')?.innerText.trim() || '-';
-      md += `| Score | ${a11yScore} |\n`;
-      md += `| Level | ${a11yLevel} |\n\n`;
+      md += `| Score | ${mdText(a11yScore)} |\n`;
+      md += `| Level | ${mdText(a11yLevel)} |\n\n`;
 
       const a11yStats = [
         { id: 'a11y-stats-images', label: 'Images' },
@@ -1277,7 +1610,7 @@ class Popup {
       md += `|---------|-------|\n`;
       a11yStats.forEach(f => {
         const el = document.getElementById(f.id);
-        md += `| ${f.label} | ${el ? el.innerText.trim() : '-'} |\n`;
+        md += `| ${f.label} | ${el ? mdText(el.innerText.trim().replace(/\s*\n+\s*/g, ', ')) : '-'} |\n`;
       });
     } else {
       md += `_Not loaded. Visit the A11y tab to populate this section._\n`;

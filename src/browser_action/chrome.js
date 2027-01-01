@@ -1,17 +1,3 @@
-function hashCode(str) {
-  let hash = 0;
-  if (str.length === 0) {
-    return '';
-  }
-  for (let i = 0; i < str.length; i++) {
-    const char = str.charCodeAt(i);
-    hash = (hash << 5) - hash + char;
-    // Convert to 32bit integer
-    hash = hash & hash;
-  }
-  return hash.toString();
-}
-
 export function loadLocalMetrics() {
   return new Promise((resolve, _reject) => {
     chrome.tabs.query({active: true, currentWindow: true}, tabs => {
@@ -24,24 +10,23 @@ export function loadLocalMetrics() {
 
       // Retrieve the stored latest metrics
       if (thisTab.url) {
-        const key = hashCode(thisTab.url);
+        const key = `metrics:${thisTab.id}`;
         const loadedInBackgroundKey = thisTab.id.toString();
 
         chrome.storage.local.get([loadedInBackgroundKey, key], result => {
           const tabLoadedInBackground = result[loadedInBackgroundKey] || false;
+          // The record must be of the page the tab shows now, not of one it showed before.
+          const record = result[key] && result[key].url === thisTab.url ? result[key] : null;
 
-          if (result[key] !== undefined) {
-            if (result[key].type && result[key].type === 'error') {
-              // It's an error message, not a metrics object
-              resolve({error: result[key].message});
-            } else {
-              resolve({
-                metrics: result[key],
-                background: tabLoadedInBackground
-              });
-            }
+          if (record && record.type === 'error') {
+            resolve({error: String(record.message || 'Unknown error')});
+          } else if (record && record.metrics) {
+            resolve({
+              metrics: record.metrics,
+              background: tabLoadedInBackground
+            });
           } else {
-            resolve({error: `Storage empty for key ${key}`});
+            resolve({error: 'No metrics stored for this page yet'});
           }
         });
       } else {

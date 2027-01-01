@@ -3,6 +3,9 @@
  Detects common accessibility issues on the current page
 */
 
+// Shown next to the result so the score is never read as a WCAG verdict.
+const CHECKS_NOTE = 'Automated DOM checks only. Colour contrast and keyboard behaviour are not tested.';
+
 export class A11yInfo {
     static async load() {
         try {
@@ -19,20 +22,29 @@ export class A11yInfo {
                 func: extractA11yData,
             });
 
-            if (!results || !results[0]) {
+            const a11yData = results?.[0]?.result;
+            if (!a11yData) {
                 throw new Error('Unable to extract accessibility data');
             }
 
-            const a11yData = results[0].result;
+            a11yData.checksNote = CHECKS_NOTE;
+            a11yData.error = null;
             a11yData.fixSuggestions = generateA11yFixSuggestions(a11yData.issues, a11yData.stats);
             return a11yData;
 
         } catch (error) {
-            console.error('A11y Info error:', error);
+            // Expected on chrome://, the Web Store and PDF viewers, where
+            // extensions cannot inject scripts: not worth an error-level log.
+            console.warn('A11y Info unavailable:', error);
+            // A null score means "not measured"; 0 would read as a terrible page.
             return {
-                score: 0,
+                score: null,
+                error: 'This page cannot be analysed. Browser pages, the Chrome Web Store and PDF viewers do not allow extensions to read their content.',
+                complianceLevel: 'Not available',
+                checksNote: CHECKS_NOTE,
                 issues: [],
                 goodPractices: [],
+                fixSuggestions: [],
                 stats: {
                     images: 0,
                     links: 0,
@@ -45,6 +57,8 @@ export class A11yInfo {
     }
 }
 
+// Runs inside the page via chrome.scripting.executeScript, so it must be
+// fully self-contained: no references to anything outside this function.
 function extractA11yData() {
     const issues = [];
     const goodPractices = [];
@@ -56,61 +70,118 @@ function extractA11yData() {
         headings: 0
     };
 
+    const clean = value => (value || '').replace(/\s+/g, ' ').trim();
+
+    const labelledByText = el => clean(
+        (el.getAttribute('aria-labelledby') || '')
+            .split(/\s+/)
+            .filter(Boolean)
+            .map(id => document.getElementById(id)?.textContent || '')
+            .join(' ')
+    );
+
+    // Simplified accessible-name computation for links and buttons: enough
+    // to recognise icon-only controls that are named through attributes or
+    // through their image/SVG content, which plain innerText misses.
+    const accessibleName = el => {
+        const direct = labelledByText(el) || clean(el.getAttribute('aria-label')) || clean(el.innerText);
+        if (direct) return direct;
+
+        // Name from content: labelled descendants, <img alt>, <svg><title>.
+        const named = el.querySelectorAll('img[alt], input[type="image"][alt], [aria-label], [aria-labelledby], svg');
+        for (const child of named) {
+            if (child.closest('[aria-hidden="true"]')) continue;
+            const childName =
+                labelledByText(child) ||
+                clean(child.getAttribute('aria-label')) ||
+                clean(child.getAttribute('alt')) ||
+                (child.tagName.toLowerCase() === 'svg'
+                    ? clean(child.querySelector('title')?.textContent)
+                    : '');
+            if (childName) return childName;
+        }
+
+        // title is the last-resort name source, but it does count.
+        return clean(el.getAttribute('title'));
+    };
+
+    // Penalty grows with the share of affected elements, so one unlabeled
+    // icon among 200 links costs far less than a page where most are broken.
+    const scaledPenalty = (affected, total, min, max) => {
+        const share = total > 0 ? Math.min(1, affected / total) : 1;
+        return Math.round(min + (max - min) * share);
+    };
+
+    // `id` is a stable key for matching issues without parsing their text.
+    const addIssue = (id, category, severity, text, penalty, count = null, total = null) => {
+        issues.push({ id, category, text, severity, count, total, penalty });
+    };
+
+    const plural = (n, one, many) => (n === 1 ? one : many);
+
     // --- Images ---
     const images = document.querySelectorAll('img');
     stats.images = images.length;
     let imagesWithoutAlt = 0;
 
     images.forEach(img => {
-        // Ignore decorative images if they have empty alt or role="presentation"
-        if (!img.hasAttribute('alt') && img.getAttribute('role') !== 'presentation') {
+        // alt="" and role="presentation"/"none" mark decorative images; an
+        // ARIA label or a hidden image does not need alt either.
+        const role = img.getAttribute('role');
+        const exempt =
+            img.hasAttribute('alt') ||
+            role === 'presentation' ||
+            role === 'none' ||
+            clean(img.getAttribute('aria-label')) ||
+            labelledByText(img) ||
+            img.closest('[aria-hidden="true"]');
+        if (!exempt) {
             imagesWithoutAlt++;
         }
     });
 
     if (imagesWithoutAlt > 0) {
-        issues.push({
-            category: 'Images',
-            text: `${imagesWithoutAlt} images missing alt text`,
-            severity: 'critical'
-        });
+        addIssue('images-alt', 'Images', 'critical',
+            `${imagesWithoutAlt} ${plural(imagesWithoutAlt, 'image', 'images')} missing alt text`,
+            scaledPenalty(imagesWithoutAlt, stats.images, 4, 15), imagesWithoutAlt, stats.images);
     } else if (stats.images > 0) {
         goodPractices.push('All images have alt text');
     }
 
     // --- Links ---
-    const links = document.querySelectorAll('a');
+    // <a> without href is a placeholder/anchor, not a link exposed to users.
+    const links = document.querySelectorAll('a[href]');
     stats.links = links.length;
     let emptyLinks = 0;
     let genericLinks = 0;
     const genericTerms = ['click here', 'read more', 'more', 'here', 'link'];
 
     links.forEach(link => {
-        const text = link.innerText.trim().toLowerCase();
-        const ariaLabel = link.getAttribute('aria-label');
-        const hasContent = text.length > 0 || ariaLabel || link.querySelector('img[alt]');
+        const name = accessibleName(link);
 
-        if (!hasContent) {
+        if (!name) {
             emptyLinks++;
-        } else if (genericTerms.includes(text) && !ariaLabel) {
+        } else if (genericTerms.includes(name.toLowerCase())) {
+            // The computed name already prefers aria-label/labelledby, so a
+            // generic visible text with a descriptive label is not flagged.
             genericLinks++;
         }
     });
 
     if (emptyLinks > 0) {
-        issues.push({
-            category: 'Links',
-            text: `${emptyLinks} links are empty (no text or label)`,
-            severity: 'critical'
-        });
+        addIssue('links-empty', 'Links', 'critical',
+            `${emptyLinks} ${plural(emptyLinks, 'link is', 'links are')} empty (no text or label)`,
+            scaledPenalty(emptyLinks, stats.links, 4, 15), emptyLinks, stats.links);
     }
 
     if (genericLinks > 0) {
-        issues.push({
-            category: 'Links',
-            text: `${genericLinks} links use generic text ("click here")`,
-            severity: 'warning'
-        });
+        addIssue('links-generic', 'Links', 'warning',
+            `${genericLinks} ${plural(genericLinks, 'link uses', 'links use')} generic text ("click here")`,
+            scaledPenalty(genericLinks, stats.links, 2, 8), genericLinks, stats.links);
+    }
+
+    if (stats.links > 0 && emptyLinks === 0 && genericLinks === 0) {
+        goodPractices.push('All links have descriptive names');
     }
 
     // --- Buttons ---
@@ -119,21 +190,17 @@ function extractA11yData() {
     let emptyButtons = 0;
 
     buttons.forEach(btn => {
-        const text = btn.innerText.trim();
-        const ariaLabel = btn.getAttribute('aria-label');
-        const ariaLabelledBy = btn.getAttribute('aria-labelledby');
-
-        if (!text && !ariaLabel && !ariaLabelledBy) {
+        if (!accessibleName(btn)) {
             emptyButtons++;
         }
     });
 
     if (emptyButtons > 0) {
-        issues.push({
-            category: 'Buttons',
-            text: `${emptyButtons} buttons are empty (no text or label)`,
-            severity: 'critical'
-        });
+        addIssue('buttons-empty', 'Buttons', 'critical',
+            `${emptyButtons} ${plural(emptyButtons, 'button is', 'buttons are')} empty (no text or label)`,
+            scaledPenalty(emptyButtons, stats.buttons, 4, 15), emptyButtons, stats.buttons);
+    } else if (stats.buttons > 0) {
+        goodPractices.push('All buttons have accessible names');
     }
 
     // --- Forms ---
@@ -157,11 +224,9 @@ function extractA11yData() {
     });
 
     if (missingLabels > 0) {
-        issues.push({
-            category: 'Forms',
-            text: `${missingLabels} form inputs missing labels`,
-            severity: 'critical'
-        });
+        addIssue('forms-labels', 'Forms', 'critical',
+            `${missingLabels} form ${plural(missingLabels, 'input', 'inputs')} missing labels`,
+            scaledPenalty(missingLabels, stats.inputs, 4, 15), missingLabels, stats.inputs);
     } else if (stats.inputs > 0) {
         goodPractices.push('All form inputs have labels');
     }
@@ -171,21 +236,13 @@ function extractA11yData() {
     stats.headings = headings.length;
 
     if (headings.length === 0) {
-        issues.push({
-            category: 'Structure',
-            text: 'No headings found on page',
-            severity: 'warning'
-        });
+        addIssue('headings-none', 'Structure', 'warning', 'No headings found on page', 8);
     } else {
         const levels = headings.map(h => parseInt(h.tagName.substring(1)));
         let skippedLevels = 0;
 
         if (levels[0] !== 1) {
-            issues.push({
-                category: 'Structure',
-                text: 'Page does not start with H1',
-                severity: 'warning'
-            });
+            addIssue('headings-no-h1-first', 'Structure', 'warning', 'Page does not start with H1', 5);
         }
 
         for (let i = 0; i < levels.length - 1; i++) {
@@ -195,11 +252,9 @@ function extractA11yData() {
         }
 
         if (skippedLevels > 0) {
-            issues.push({
-                category: 'Structure',
-                text: `${skippedLevels} skipped heading levels (e.g. H2 to H4)`,
-                severity: 'warning'
-            });
+            addIssue('headings-skipped', 'Structure', 'warning',
+                `${skippedLevels} skipped heading ${plural(skippedLevels, 'level', 'levels')} (e.g. H2 to H4)`,
+                scaledPenalty(skippedLevels, levels.length - 1, 2, 8), skippedLevels, levels.length - 1);
         }
     }
 
@@ -212,42 +267,41 @@ function extractA11yData() {
     };
 
     if (!landmarks.main) {
-        issues.push({
-            category: 'Structure',
-            text: 'Missing <main> landmark',
-            severity: 'critical'
-        });
+        addIssue('landmark-main', 'Structure', 'critical', 'Missing <main> landmark', 10);
     } else {
         goodPractices.push('<main> landmark present');
     }
 
     // --- Focus ---
-    const badTabindex = document.querySelectorAll('[tabindex]:not([tabindex="-1"]):not([tabindex="0"])');
+    // Negative values only remove an element from the tab order; just the
+    // positive ones reorder it.
+    const badTabindex = Array.from(document.querySelectorAll('[tabindex]'))
+        .filter(el => parseInt(el.getAttribute('tabindex'), 10) > 0);
     if (badTabindex.length > 0) {
-        issues.push({
-            category: 'Focus',
-            text: `${badTabindex.length} elements with positive tabindex (bad practice)`,
-            severity: 'warning'
-        });
+        // No natural denominator here, so ten offenders count as "all".
+        addIssue('focus-tabindex', 'Focus', 'warning',
+            `${badTabindex.length} ${plural(badTabindex.length, 'element', 'elements')} with positive tabindex (bad practice)`,
+            scaledPenalty(badTabindex.length, 10, 2, 8), badTabindex.length);
     }
 
     // --- Score Calculation ---
-    // Start with 100, deduct based on issues
+    // Start with 100, deduct each issue's penalty.
     let score = 100;
     issues.forEach(issue => {
-        if (issue.severity === 'critical') score -= 10;
-        if (issue.severity === 'warning') score -= 5;
+        score -= issue.penalty;
     });
     score = Math.max(0, score);
 
-    // Estimate WCAG Level based on score (Heuristic)
-    let complianceLevel = 'Fail';
-    if (score === 100) {
-        complianceLevel = 'AAA (Potential)';
+    // Plain-language summary. These checks cannot establish WCAG A/AA/AAA
+    // conformance (no contrast, keyboard or screen-reader testing), so the
+    // label must never name a conformance level.
+    let complianceLevel = 'Serious issues';
+    if (issues.length === 0) {
+        complianceLevel = 'No issues in automated checks';
     } else if (score >= 90) {
-        complianceLevel = 'AA (Potential)';
+        complianceLevel = 'Minor issues';
     } else if (score >= 70) {
-        complianceLevel = 'A (Potential)';
+        complianceLevel = 'Needs work';
     }
 
     return {
@@ -261,75 +315,67 @@ function extractA11yData() {
 
 function generateA11yFixSuggestions(issues, stats) {
     const suggestions = [];
+    // Issues are looked up by their stable id: matching on message text made
+    // the "empty buttons" issue trigger the "empty links" suggestion.
+    const byId = id => issues.find(i => i.id === id);
 
     // Images without alt
-    const imagesIssue = issues.find(i => i.category === 'Images');
+    const imagesIssue = byId('images-alt');
     if (imagesIssue) {
-        const count = parseInt(imagesIssue.text);
-        suggestions.push(`${count} images are missing alt text. Add alt="" for purely decorative images (icons, backgrounds) and descriptive alt attributes for informative images (charts, product photos, diagrams).`);
+        suggestions.push(`${imagesIssue.count} of ${imagesIssue.total} images are missing alt text. Add alt="" for purely decorative images (icons, backgrounds) and descriptive alt attributes for informative images (charts, product photos, diagrams).`);
     }
 
     // Empty links
-    const emptyLinksIssue = issues.find(i => i.text.includes('empty'));
+    const emptyLinksIssue = byId('links-empty');
     if (emptyLinksIssue) {
-        const count = parseInt(emptyLinksIssue.text);
-        suggestions.push(`${count} links are empty (no text or label). Ensure every link has visible text, an aria-label, or an image with alt text. Empty links are invisible to screen reader users.`);
+        suggestions.push(`${emptyLinksIssue.count} of ${emptyLinksIssue.total} links have no accessible name. Ensure every link has visible text, an aria-label, or an image with alt text. Empty links are announced only as "link" by screen readers.`);
     }
 
     // Generic links
-    const genericLinksIssue = issues.find(i => i.text.includes('generic'));
+    const genericLinksIssue = byId('links-generic');
     if (genericLinksIssue) {
-        const count = parseInt(genericLinksIssue.text);
-        suggestions.push(`${count} links use generic text like "click here" or "read more". Replace with descriptive text such as "Download the 2024 report" or "Read more about accessibility guidelines" so screen reader users understand the destination.`);
+        suggestions.push(`${genericLinksIssue.count} of ${genericLinksIssue.total} links use generic text like "click here" or "read more". Replace with descriptive text such as "Download the 2024 report" or "Read more about accessibility guidelines" so screen reader users understand the destination.`);
     }
 
     // Empty buttons
-    const emptyButtonsIssue = issues.find(i => i.category === 'Buttons');
+    const emptyButtonsIssue = byId('buttons-empty');
     if (emptyButtonsIssue) {
-        const count = parseInt(emptyButtonsIssue.text);
-        suggestions.push(`${count} buttons are empty (no text or label). Add visible text, an aria-label, or aria-labelledby pointing to a descriptive element. Empty buttons are unidentifiable to assistive technology.`);
+        suggestions.push(`${emptyButtonsIssue.count} of ${emptyButtonsIssue.total} buttons have no accessible name. Add visible text, an aria-label, or aria-labelledby pointing to a descriptive element. Empty buttons are unidentifiable to assistive technology.`);
     }
 
     // Missing labels
-    const missingLabelsIssue = issues.find(i => i.category === 'Forms');
+    const missingLabelsIssue = byId('forms-labels');
     if (missingLabelsIssue) {
-        const count = parseInt(missingLabelsIssue.text);
-        suggestions.push(`${count} form inputs are missing labels. Use an explicit <label for="id">, wrap the input in a <label>, or add an aria-label / aria-labelledby attribute. Unlabeled inputs are impossible for screen reader users to understand.`);
+        suggestions.push(`${missingLabelsIssue.count} of ${missingLabelsIssue.total} form inputs are missing labels. Use an explicit <label for="id">, wrap the input in a <label>, or add an aria-label / aria-labelledby attribute. Unlabeled inputs are impossible for screen reader users to understand.`);
     }
 
     // Headings structure
-    const noHeadingsIssue = issues.find(i => i.text.includes('No headings'));
-    if (noHeadingsIssue) {
+    if (byId('headings-none')) {
         suggestions.push('No headings were found. Add an <h1> for the main page title and use <h2>–<h6> to create a logical outline. Headings are the primary navigation method for screen reader users.');
     }
 
-    const skippedHeadingsIssue = issues.find(i => i.text.includes('skipped'));
-    if (skippedHeadingsIssue) {
+    if (byId('headings-skipped')) {
         suggestions.push('Heading levels are skipped (e.g., jumping from H2 to H4). Maintain a sequential hierarchy: H1 → H2 → H3. Skipped levels confuse screen reader users who rely on headings to navigate.');
     }
 
-    const noH1Issue = issues.find(i => i.text.includes('does not start with H1'));
-    if (noH1Issue) {
+    if (byId('headings-no-h1-first')) {
         suggestions.push('The page does not start with an <h1>. Every page should have exactly one H1 that describes the main topic. This is critical for screen reader navigation and SEO.');
     }
 
     // Landmarks
-    const mainLandmarkIssue = issues.find(i => i.text.includes('<main>'));
-    if (mainLandmarkIssue) {
+    if (byId('landmark-main')) {
         suggestions.push('No <main> landmark found. Wrap the primary content in a <main> element or add role="main". Landmarks allow screen reader users to jump directly to the main content.');
     }
 
     // Focus
-    const tabindexIssue = issues.find(i => i.text.includes('tabindex'));
-    if (tabindexIssue) {
+    if (byId('focus-tabindex')) {
         suggestions.push('Avoid positive tabindex values (tabindex="1", etc.). They break the natural tab order and make keyboard navigation unpredictable. Use tabindex="0" for custom interactive elements or focus management with JavaScript.');
     }
 
-    // General suggestions if score is low
+    // Nothing found: say so without implying the page is fully accessible.
     if (suggestions.length === 0 && stats) {
-        suggestions.push('Great job! Your page meets basic accessibility criteria. To go further, test keyboard navigation (Tab, Shift+Tab, Enter, Escape) and run an axe or Lighthouse audit for deeper analysis.');
+        suggestions.push('No issues found by the automated checks. These cover markup only, so also test keyboard navigation (Tab, Shift+Tab, Enter, Escape) and colour contrast, and run an axe or Lighthouse audit for deeper analysis.');
     }
 
     return suggestions;
 }
-

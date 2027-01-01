@@ -18,7 +18,7 @@
     "chrome": "readonly",
     "_": "readonly"
   },
-  "ignorePatterns": ["src/browser_action/web-vitals.js", "src/browser_action/lodash-debounce-custom.js"],
+  "ignorePatterns": ["src/browser_action/web-vitals.js", "src/browser_action/web-vitals.content.js", "src/browser_action/lodash-debounce-custom.js"],
   "rules": {
     "no-unused-vars": ["warn", { "argsIgnorePattern": "^_" }],
     "no-undef": "error",
